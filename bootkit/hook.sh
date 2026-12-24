@@ -69,7 +69,7 @@ if [ "$_have_mods" = 1 ]; then
   done
   # Explicitly probe key A16 drivers: QRTR/PDR (audio+battery), Wi-Fi, battery/USB-PD, HID/EC, AVF net
   for _m in msm qrtr qrtr_mhi qrtr_smd apr qcom_pd_mapper qcom_battmgr ps883x snd_ctl_led \
-            gpio_shared_proxy reset_gpio reset_qcom_pdc ath12k_wifi7 ath12k btqca qca_bluetooth hid_asus i2c_hid_of \
+            gpio_shared_proxy reset_gpio reset_qcom_pdc ath12k_wifi7 ath12k btqca hci_uart hid_asus i2c_hid_of \
             asus_glymur_ec qcom_q6v5_pas zram tap vhost_net; do
     modprobe -q "$_m" 2>/dev/null || true
   done
@@ -91,7 +91,7 @@ if [ "$_have_mods" = 1 ]; then
               snd_soc_lpass_wsa_macro snd_soc_lpass_rx_macro \
               snd_soc_lpass_tx_macro snd_soc_lpass_va_macro soundwire_qcom \
               q6core q6prm q6prm_clocks snd_q6apm q6apm_dai q6apm_lpass_dais \
-              snd_soc_x1e80100; do
+              snd_soc_hdmi_codec snd_soc_x1e80100; do
       modprobe -q "$_m" 2>/dev/null || true
     done
     if [ -d /sys/bus/platform/devices/7630000.soundwire ]; then
@@ -133,6 +133,8 @@ if grep -q '^ath12k' /proc/modules 2>/dev/null; then
     sleep 0.5; i=$((i + 1))
   done
   log "hook: network interfaces: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"
+  # Now that PCIe 0004:01:00.0 (QCC2072) is up, ensure hci_uart binds the pwrseq_pcie_m2 serdev node on ttyHS1
+  modprobe -q hci_uart 2>/dev/null || true
 fi
 
 # Configure zram swap (safe, RAM-only, no disk writeback)
@@ -329,10 +331,14 @@ if [ -n "$AL" ] && [ -d "$AL" ]; then
       echo "  $_ps: type=$(cat "$_ps/type" 2>/dev/null) status=$(cat "$_ps/status" 2>/dev/null) cap=$(cat "$_ps/capacity" 2>/dev/null) online=$(cat "$_ps/online" 2>/dev/null)"
     done
     echo "=== KBD BACKLIGHT ==="; ls -la /sys/class/leds/*kbd_backlight*/brightness 2>&1
-    echo "=== WLAN ==="; ls -la /dev/wlan 2>&1; ip link show wlan0 2>&1
+    echo "=== WLAN / BT ==="; ls -la /dev/wlan 2>&1; ip link show wlan0 2>&1
+    ls -la /sys/class/bluetooth/ /sys/bus/serial/devices/ 2>&1
+    echo "=== DEFERRED PROBES ==="
+    cat /sys/kernel/debug/devices_deferred 2>&1 || true
     echo "=== KVM / VSOCK / POWER ==="
     ls -la /dev/kvm /dev/vhost-vsock /dev/tun 2>&1
     echo "mem_sleep: $(cat /sys/power/mem_sleep 2>&1)"
+    echo "policy0 avail: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors 2>&1)"
     echo "policy0 governor: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>&1)"
     echo "=== USB SPEEDS ==="
     for _u in /sys/bus/usb/devices/*/speed; do
