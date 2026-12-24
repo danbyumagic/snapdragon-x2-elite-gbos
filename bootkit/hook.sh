@@ -398,18 +398,25 @@ AL="$1"
 [ -n "$AL" ] && [ -d "$AL" ] || exit 0
 export PATH=/system/bin:/system/xbin:/vendor/bin
 
-# Wait for SurfaceFlinger, DisplayManagerService, and desktop UI to settle
-sleep 5
+# Wait for SurfaceFlinger, DisplayManagerService, and idle timer (1s) to settle
+sleep 10
 
-# Save raw eDP EDID binary (first non-empty eDP connector)
+# Save raw eDP EDID binary (sysfs reports st_size=0, so read directly instead of testing -s)
 for _edid in /sys/class/drm/card*-eDP-*/edid; do
-  if [ -r "$_edid" ] && [ -s "$_edid" ]; then
-    cp "$_edid" "$AL/edid.bin" 2>/dev/null || true
-    break
+  if [ -r "$_edid" ]; then
+    cat "$_edid" > "$AL/edid.bin" 2>/dev/null || true
+    if [ -s "$AL/edid.bin" ]; then
+      break
+    fi
+    rm -f "$AL/edid.bin"
   fi
 done
 
 {
+  echo "=== SEAMLESS EDP DRR ==="
+  cat /sys/module/msm/parameters/seamless_edp_drr 2>&1 || true
+  /system/bin/dmesg 2>&1 | grep -iE 'seamless|drr' || true
+
   echo "=== DRM SYSFS ==="
   ls -la /sys/class/drm/ 2>&1 || true
   for _c in /sys/class/drm/card[0-9]*-*; do
@@ -421,13 +428,11 @@ done
         cat "$_c/$_f" 2>&1 || true
       fi
     done
-    if [ -r "$_c/edid" ] && [ -s "$_c/edid" ]; then
-      echo "[edid_hex]"
-      if command -v od >/dev/null 2>&1; then
-        od -An -tx1 -v "$_c/edid" 2>&1 || true
-      elif command -v base64 >/dev/null 2>&1; then
-        echo "(base64 fallback)"
-        base64 "$_c/edid" 2>&1 || true
+    if [ -r "$_c/edid" ]; then
+      _eh=$(od -An -tx1 -v "$_c/edid" 2>/dev/null || true)
+      if [ -n "$_eh" ]; then
+        echo "[edid_hex]"
+        echo "$_eh"
       fi
     fi
   done

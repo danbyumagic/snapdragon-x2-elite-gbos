@@ -1,0 +1,618 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 9b475279c..1747ec6d9 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -915,8 +915,14 @@ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
+ 	_dpu_crtc_check_and_setup_lm_bounds(crtc, crtc->state);
+ 
+ 	/* encoder will trigger pending mask now */
+-	drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
++	drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask) {
+ 		dpu_encoder_trigger_kickoff_pending(encoder);
++		if (cstate->seamless_timing_update)
++			dpu_encoder_seamless_timing_update(encoder,
++							   &crtc->state->adjusted_mode);
++	}
++	if (cstate->seamless_timing_update)
++		drm_calc_timestamping_constants(crtc, &crtc->state->adjusted_mode);
+ 
+ 	/*
+ 	 * If no mixers have been allocated in dpu_crtc_atomic_check(),
+@@ -1171,6 +1177,7 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
+ 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
+ 
+ 	cstate->sspp_donor_mask = 0;
++	cstate->seamless_timing_update = false;
+ 
+ 	return &cstate->base;
+ }
+@@ -1521,6 +1528,48 @@ int dpu_crtc_check_mode_changed(struct drm_crtc_state *old_crtc_state,
+ 	return 0;
+ }
+ 
++int dpu_crtc_check_seamless_mode_change(struct drm_crtc_state *old_crtc_state,
++					struct drm_crtc_state *new_crtc_state)
++{
++	struct drm_crtc *crtc = new_crtc_state->crtc;
++	struct dpu_crtc_state *cstate = to_dpu_crtc_state(new_crtc_state);
++	struct drm_encoder *drm_enc;
++
++	cstate->seamless_timing_update = false;
++
++	if (!old_crtc_state->enable || !new_crtc_state->enable ||
++	    !old_crtc_state->active || !new_crtc_state->active)
++		return 0;
++
++	if (!new_crtc_state->mode_changed || new_crtc_state->active_changed ||
++	    new_crtc_state->connectors_changed)
++		return 0;
++
++	/* CTM enable/disable toggles require a full modeset (see msm_atomic_check). */
++	if ((!old_crtc_state->ctm && new_crtc_state->ctm) ||
++	    (old_crtc_state->ctm && !new_crtc_state->ctm))
++		return 0;
++
++	if (old_crtc_state->encoder_mask != new_crtc_state->encoder_mask ||
++	    hweight32(new_crtc_state->encoder_mask) != 1)
++		return 0;
++
++	drm_for_each_encoder_mask(drm_enc, crtc->dev, new_crtc_state->encoder_mask) {
++		if (dpu_encoder_can_seamless_update_vtiming(drm_enc,
++							    &old_crtc_state->adjusted_mode,
++							    &new_crtc_state->adjusted_mode)) {
++			new_crtc_state->mode_changed = false;
++			cstate->seamless_timing_update = true;
++			DRM_DEBUG_ATOMIC("crtc%d: seamless eDP vtiming %dHz->%dHz\n",
++					 crtc->base.id,
++					 drm_mode_vrefresh(&old_crtc_state->adjusted_mode),
++					 drm_mode_vrefresh(&new_crtc_state->adjusted_mode));
++		}
++	}
++
++	return 0;
++}
++
+ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 		struct drm_atomic_commit *state)
+ {
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+index 6cf6e1792..2c45a8f8e 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -228,6 +228,8 @@ struct dpu_crtc_state {
+ 	int crc_frame_skip_count;
+ 
+ 	u32 sspp_donor_mask;
++
++	bool seamless_timing_update;
+ };
+ 
+ #define to_dpu_crtc_state(x) \
+@@ -245,6 +247,9 @@ static inline int dpu_crtc_frame_pending(struct drm_crtc *crtc)
+ int dpu_crtc_check_mode_changed(struct drm_crtc_state *old_crtc_state,
+ 				struct drm_crtc_state *new_crtc_state);
+ 
++int dpu_crtc_check_seamless_mode_change(struct drm_crtc_state *old_crtc_state,
++					struct drm_crtc_state *new_crtc_state);
++
+ int dpu_crtc_vblank(struct drm_crtc *crtc, bool en);
+ 
+ void dpu_crtc_vblank_callback(struct drm_crtc *crtc);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 0a6be69a3..fd13abdba 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -10,6 +10,7 @@
+ #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
+ #include <linux/debugfs.h>
+ #include <linux/kthread.h>
++#include <linux/moduleparam.h>
+ #include <linux/seq_file.h>
+ 
+ #include <drm/drm_atomic.h>
+@@ -751,6 +752,119 @@ bool dpu_encoder_needs_modeset(struct drm_encoder *drm_enc, struct drm_atomic_co
+ 	return false;
+ }
+ 
++static bool dpu_seamless_edp_drr = true;
++module_param_named(seamless_edp_drr, dpu_seamless_edp_drr, bool, 0644);
++MODULE_PARM_DESC(seamless_edp_drr,
++		 "Allow seamless vertical-blanking refresh rate switches on eDP (default: Y)");
++
++bool dpu_encoder_can_seamless_update_vtiming(struct drm_encoder *drm_enc,
++					     const struct drm_display_mode *old_mode,
++					     const struct drm_display_mode *new_mode)
++{
++	const u32 check_flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_NHSYNC |
++				DRM_MODE_FLAG_PVSYNC | DRM_MODE_FLAG_NVSYNC |
++				DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN;
++	struct dpu_encoder_virt *dpu_enc;
++	struct dpu_encoder_phys *phys;
++	struct msm_drm_private *priv;
++	unsigned int dp_idx;
++
++	if (!dpu_seamless_edp_drr || !drm_enc || !old_mode || !new_mode)
++		return false;
++
++	dpu_enc = to_dpu_encoder_virt(drm_enc);
++	if (!dpu_enc->enabled || dpu_enc->disp_info.intf_type != INTF_DP ||
++	    dpu_enc->num_phys_encs != 1)
++		return false;
++
++	phys = dpu_enc->phys_encs[0];
++	if (!phys || phys->enable_state != DPU_ENC_ENABLED ||
++	    phys->intf_mode != INTF_MODE_VIDEO || !phys->ops.update_vtiming ||
++	    !phys->hw_intf || !phys->hw_intf->ops.update_vtiming || !phys->hw_ctl)
++		return false;
++
++	priv = drm_enc->dev->dev_private;
++	dp_idx = dpu_enc->disp_info.h_tile_instance[0];
++	if (dp_idx >= ARRAY_SIZE(priv->kms->dp) ||
++	    !msm_dp_is_edp_active(priv->kms->dp[dp_idx]))
++		return false;
++
++	if (old_mode->clock <= 0 || old_mode->clock != new_mode->clock)
++		return false;
++
++	if (old_mode->hdisplay != new_mode->hdisplay ||
++	    old_mode->hsync_start != new_mode->hsync_start ||
++	    old_mode->hsync_end != new_mode->hsync_end ||
++	    old_mode->htotal != new_mode->htotal ||
++	    old_mode->hskew != new_mode->hskew ||
++	    old_mode->vdisplay != new_mode->vdisplay)
++		return false;
++
++	if ((old_mode->flags & check_flags) != (new_mode->flags & check_flags))
++		return false;
++
++	if (new_mode->vtotal < new_mode->vsync_end ||
++	    new_mode->vsync_end < new_mode->vsync_start ||
++	    new_mode->vsync_start < new_mode->vdisplay)
++		return false;
++
++	/* Require identical VSYNC pulse width and only vertical porch/total change. */
++	if ((old_mode->vsync_end - old_mode->vsync_start) !=
++	    (new_mode->vsync_end - new_mode->vsync_start))
++		return false;
++
++	if (old_mode->vtotal == new_mode->vtotal &&
++	    old_mode->vsync_start == new_mode->vsync_start &&
++	    old_mode->vsync_end == new_mode->vsync_end)
++		return false;
++
++	return true;
++}
++
++void dpu_encoder_seamless_timing_update(struct drm_encoder *drm_enc,
++					const struct drm_display_mode *mode)
++{
++	struct dpu_encoder_virt *dpu_enc;
++	struct dpu_encoder_phys *phys;
++	struct msm_drm_private *priv;
++	struct msm_dp *dp = NULL;
++	struct drm_display_mode old_mode;
++	unsigned int dp_idx;
++
++	if (!drm_enc || !mode)
++		return;
++
++	dpu_enc = to_dpu_encoder_virt(drm_enc);
++	if (!dpu_enc->enabled || dpu_enc->num_phys_encs != 1)
++		return;
++
++	phys = dpu_enc->phys_encs[0];
++	if (!phys || phys->enable_state != DPU_ENC_ENABLED || !phys->ops.update_vtiming)
++		return;
++
++	priv = drm_enc->dev->dev_private;
++	dp_idx = dpu_enc->disp_info.h_tile_instance[0];
++	if (dpu_enc->disp_info.intf_type == INTF_DP &&
++	    dp_idx < ARRAY_SIZE(priv->kms->dp))
++		dp = priv->kms->dp[dp_idx];
++
++	drm_mode_init(&old_mode, &phys->cached_mode);
++	phys->cached_mode = *mode;
++	phys->ops.update_vtiming(phys, dp);
++
++	dev_info_ratelimited(drm_enc->dev->dev,
++			     "dpu seamless eDP DRR: %dx%d clk=%dkHz vtot=%d->%d (vfp %d->%d vsw %d vbp %d->%d) %dHz->%dHz\n",
++			     mode->hdisplay, mode->vdisplay, mode->clock,
++			     old_mode.vtotal, mode->vtotal,
++			     old_mode.vsync_start - old_mode.vdisplay,
++			     mode->vsync_start - mode->vdisplay,
++			     mode->vsync_end - mode->vsync_start,
++			     old_mode.vtotal - old_mode.vsync_end,
++			     mode->vtotal - mode->vsync_end,
++			     drm_mode_vrefresh(&old_mode),
++			     drm_mode_vrefresh(mode));
++}
++
+ static void _dpu_encoder_update_vsync_source(struct dpu_encoder_virt *dpu_enc,
+ 			struct msm_display_info *disp_info)
+ {
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+index 4942097e7..4bc7a9733 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+@@ -89,6 +89,13 @@ void dpu_encoder_update_topology(struct drm_encoder *drm_enc,
+ 
+ bool dpu_encoder_needs_modeset(struct drm_encoder *drm_enc, struct drm_atomic_commit *state);
+ 
++bool dpu_encoder_can_seamless_update_vtiming(struct drm_encoder *drm_enc,
++					     const struct drm_display_mode *old_mode,
++					     const struct drm_display_mode *new_mode);
++
++void dpu_encoder_seamless_timing_update(struct drm_encoder *drm_enc,
++					const struct drm_display_mode *mode);
++
+ void dpu_encoder_prepare_wb_job(struct drm_encoder *drm_enc,
+ 		struct drm_writeback_job *job);
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+index 61b22d949..eafce6b42 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+@@ -98,6 +98,8 @@ struct dpu_encoder_phys_ops {
+ 	void (*atomic_mode_set)(struct dpu_encoder_phys *encoder,
+ 			struct drm_crtc_state *crtc_state,
+ 			struct drm_connector_state *conn_state);
++	void (*update_vtiming)(struct dpu_encoder_phys *encoder,
++			struct msm_dp *dp);
+ 	void (*enable)(struct dpu_encoder_phys *encoder);
+ 	void (*disable)(struct dpu_encoder_phys *encoder);
+ 	int (*control_vblank_irq)(struct dpu_encoder_phys *enc, bool enable);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+index 2ac517db5..79d50eabe 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+@@ -332,6 +332,50 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
+ 	programmable_fetch_config(phys_enc, &timing_params);
+ }
+ 
++static void dpu_encoder_phys_vid_update_vtiming(
++		struct dpu_encoder_phys *phys_enc,
++		struct msm_dp *dp)
++{
++	struct drm_display_mode mode;
++	struct dpu_hw_intf_timing_params timing_params = { 0 };
++	struct dpu_hw_intf_status intf_status = { 0 };
++	struct dpu_hw_ctl *ctl = phys_enc->hw_ctl;
++	u32 fmt_fourcc, vfp_fetch_lines;
++	unsigned long lock_flags;
++
++	if (!phys_enc->hw_intf || !phys_enc->hw_intf->ops.update_vtiming || !ctl)
++		return;
++
++	drm_mode_init(&mode, &phys_enc->cached_mode);
++	fmt_fourcc = dpu_encoder_get_drm_fmt(phys_enc);
++
++	if (phys_enc->split_role != ENC_ROLE_SOLO || fmt_fourcc == DRM_FORMAT_YUV420) {
++		mode.hdisplay >>= 1;
++		mode.htotal >>= 1;
++		mode.hsync_start >>= 1;
++		mode.hsync_end >>= 1;
++		mode.hskew >>= 1;
++	}
++
++	drm_mode_to_intf_timing_params(phys_enc, &mode, &timing_params);
++
++	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
++	phys_enc->hw_intf->ops.update_vtiming(phys_enc->hw_intf, &timing_params);
++	if (dp)
++		msm_dp_update_vtiming_seamless(dp, &phys_enc->cached_mode);
++	if (ctl->ops.update_pending_flush_intf)
++		ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
++	if (ctl->ops.update_pending_flush_periph && dp)
++		ctl->ops.update_pending_flush_periph(ctl, phys_enc->hw_intf->idx);
++	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
++
++	vfp_fetch_lines = programmable_fetch_get_num_lines(phys_enc, &timing_params);
++	if (phys_enc->hw_intf->ops.get_status)
++		phys_enc->hw_intf->ops.get_status(phys_enc->hw_intf, &intf_status);
++	if (vfp_fetch_lines || intf_status.is_prog_fetch_en)
++		programmable_fetch_config(phys_enc, &timing_params);
++}
++
+ static void dpu_encoder_phys_vid_vblank_irq(void *arg)
+ {
+ 	struct dpu_encoder_phys *phys_enc = arg;
+@@ -740,6 +784,7 @@ static void dpu_encoder_phys_vid_init_ops(struct dpu_encoder_phys_ops *ops)
+ {
+ 	ops->is_master = dpu_encoder_phys_vid_is_master;
+ 	ops->atomic_mode_set = dpu_encoder_phys_vid_atomic_mode_set;
++	ops->update_vtiming = dpu_encoder_phys_vid_update_vtiming;
+ 	ops->enable = dpu_encoder_phys_vid_enable;
+ 	ops->disable = dpu_encoder_phys_vid_disable;
+ 	ops->control_vblank_irq = dpu_encoder_phys_vid_control_vblank_irq;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
+index ac82b69ae..8e6227f43 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
+@@ -272,6 +272,50 @@ static void dpu_hw_intf_setup_timing_engine(struct dpu_hw_intf *intf,
+ 	}
+ }
+ 
++static void dpu_hw_intf_update_vtiming(struct dpu_hw_intf *intf,
++		const struct dpu_hw_intf_timing_params *p)
++{
++	struct dpu_hw_blk_reg_map *c = &intf->hw;
++	u32 hsync_period, vsync_period;
++	u32 display_v_start, display_v_end;
++	u32 active_v_start, active_v_end;
++	bool dp_intf = (intf->cap->type == INTF_DP);
++
++	hsync_period = p->hsync_pulse_width + p->h_back_porch + p->width +
++		p->h_front_porch;
++	vsync_period = p->vsync_pulse_width + p->v_back_porch + p->height +
++		p->v_front_porch;
++
++	display_v_start = ((p->vsync_pulse_width + p->v_back_porch) *
++		hsync_period) + p->hsync_skew;
++	display_v_end = ((vsync_period - p->v_front_porch) * hsync_period) +
++		p->hsync_skew - 1;
++
++	if (p->height != p->yres) {
++		active_v_start = display_v_start;
++		active_v_end = active_v_start + (p->yres * hsync_period) - 1;
++	} else {
++		active_v_start = 0;
++		active_v_end = 0;
++	}
++
++	if (dp_intf) {
++		display_v_start += p->hsync_pulse_width + p->h_back_porch;
++		display_v_end -= p->h_front_porch;
++
++		active_v_start = display_v_start;
++		active_v_end = active_v_start + (p->yres * hsync_period) - 1;
++	}
++
++	DPU_REG_WRITE(c, INTF_VSYNC_PERIOD_F0, vsync_period * hsync_period);
++	DPU_REG_WRITE(c, INTF_VSYNC_PULSE_WIDTH_F0,
++			p->vsync_pulse_width * hsync_period);
++	DPU_REG_WRITE(c, INTF_DISPLAY_V_START_F0, display_v_start);
++	DPU_REG_WRITE(c, INTF_DISPLAY_V_END_F0, display_v_end);
++	DPU_REG_WRITE(c, INTF_ACTIVE_V_START_F0, active_v_start);
++	DPU_REG_WRITE(c, INTF_ACTIVE_V_END_F0, active_v_end);
++}
++
+ static void dpu_hw_intf_enable_timing_engine(
+ 		struct dpu_hw_intf *intf,
+ 		u8 enable)
+@@ -637,6 +681,7 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
+ 	c->mdss_ver = mdss_rev;
+ 
+ 	c->ops.setup_timing_gen = dpu_hw_intf_setup_timing_engine;
++	c->ops.update_vtiming = dpu_hw_intf_update_vtiming;
+ 	c->ops.setup_prg_fetch  = dpu_hw_intf_setup_prg_fetch;
+ 	c->ops.get_status = dpu_hw_intf_get_status;
+ 	c->ops.enable_timing = dpu_hw_intf_enable_timing_engine;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
+index badd26305..18a7fb835 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
+@@ -82,6 +82,9 @@ struct dpu_hw_intf_ops {
+ 			const struct dpu_hw_intf_timing_params *p,
+ 			const struct msm_format *fmt);
+ 
++	void (*update_vtiming)(struct dpu_hw_intf *intf,
++			const struct dpu_hw_intf_timing_params *p);
++
+ 	void (*setup_prg_fetch)(struct dpu_hw_intf *intf,
+ 			const struct dpu_hw_intf_prog_fetch *fetch);
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 8c805d651..cb89700cb 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -472,6 +472,20 @@ static int dpu_kms_check_mode_changed(struct msm_kms *kms, struct drm_atomic_com
+ 	return 0;
+ }
+ 
++static int dpu_kms_check_seamless_mode_change(struct msm_kms *kms,
++					      struct drm_atomic_commit *state)
++{
++	struct drm_crtc_state *new_crtc_state;
++	struct drm_crtc_state *old_crtc_state;
++	struct drm_crtc *crtc;
++	int i;
++
++	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i)
++		dpu_crtc_check_seamless_mode_change(old_crtc_state, new_crtc_state);
++
++	return 0;
++}
++
+ /*
+  * Record which commit releases an SSPP, and which CRTC hands one over to another
+  * within this commit.
+@@ -1196,6 +1210,7 @@ static const struct msm_kms_funcs kms_funcs = {
+ 	.enable_commit   = dpu_kms_enable_commit,
+ 	.disable_commit  = dpu_kms_disable_commit,
+ 	.check_mode_changed = dpu_kms_check_mode_changed,
++	.check_seamless_mode_change = dpu_kms_check_seamless_mode_change,
+ 	.atomic_commit_setup = dpu_kms_atomic_commit_setup,
+ 	.prepare_commit  = dpu_kms_prepare_commit,
+ 	.flush_commit    = dpu_kms_flush_commit,
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 525b1defb..68329a6fd 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -1494,6 +1494,30 @@ bool msm_dp_wide_bus_available(const struct msm_dp *msm_dp_display)
+ 	return dp->wide_bus_supported;
+ }
+ 
++bool msm_dp_is_edp_active(const struct msm_dp *msm_dp_display)
++{
++	struct msm_dp_display_private *dp;
++
++	if (!msm_dp_display || !msm_dp_display->is_edp || !msm_dp_display->power_on)
++		return false;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++	return dp->panel != NULL;
++}
++
++int msm_dp_update_vtiming_seamless(struct msm_dp *msm_dp_display,
++				   const struct drm_display_mode *mode)
++{
++	struct msm_dp_display_private *dp;
++
++	if (!msm_dp_is_edp_active(msm_dp_display) || !mode)
++		return -ENODEV;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++	msm_dp_panel_update_vtiming(dp->panel, mode);
++	return 0;
++}
++
+ void msm_dp_display_debugfs_init(struct msm_dp *msm_dp_display, struct dentry *root, bool is_edp)
+ {
+ 	struct msm_dp_display_private *dp;
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.c b/drivers/gpu/drm/msm/dp/dp_panel.c
+index 7b4caebfe..357dd5319 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.c
++++ b/drivers/gpu/drm/msm/dp/dp_panel.c
+@@ -655,6 +655,31 @@ int msm_dp_panel_timing_cfg(struct msm_dp_panel *msm_dp_panel, bool wide_bus_en)
+ 	return 0;
+ }
+ 
++void msm_dp_panel_update_vtiming(struct msm_dp_panel *msm_dp_panel,
++				 const struct drm_display_mode *mode)
++{
++	struct msm_dp_panel_private *panel;
++	struct drm_display_mode *drm_mode;
++	u32 total, sync_start, width_blanking;
++
++	panel = container_of(msm_dp_panel, struct msm_dp_panel_private, msm_dp_panel);
++	drm_mode = &msm_dp_panel->msm_dp_mode.drm_mode;
++
++	drm_mode_copy(drm_mode, mode);
++
++	total = ((u32)drm_mode->vtotal << 16) | drm_mode->htotal;
++	sync_start = ((u32)(drm_mode->vtotal - drm_mode->vsync_start) << 16) |
++		     (drm_mode->htotal - drm_mode->hsync_start);
++	width_blanking = ((u32)(drm_mode->vsync_end - drm_mode->vsync_start) << 16) |
++			 (panel->msm_dp_panel.msm_dp_mode.v_active_low << 31) |
++			 (drm_mode->hsync_end - drm_mode->hsync_start) |
++			 (panel->msm_dp_panel.msm_dp_mode.h_active_low << 15);
++
++	msm_dp_write_link(panel, REG_DP_TOTAL_HOR_VER, total);
++	msm_dp_write_link(panel, REG_DP_START_HOR_VER_FROM_SYNC, sync_start);
++	msm_dp_write_link(panel, REG_DP_HSYNC_VSYNC_WIDTH_POLARITY, width_blanking);
++}
++
+ int msm_dp_panel_init_panel_info(struct msm_dp_panel *msm_dp_panel,
+ 				 const struct drm_display_mode *adjusted_mode,
+ 				 u32 bpp)
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.h b/drivers/gpu/drm/msm/dp/dp_panel.h
+index 4519ac374..625504be1 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.h
++++ b/drivers/gpu/drm/msm/dp/dp_panel.h
+@@ -48,6 +48,8 @@ int msm_dp_panel_init_panel_info(struct msm_dp_panel *msm_dp_panel,
+ 				 u32 bpp);
+ int msm_dp_panel_deinit(struct msm_dp_panel *msm_dp_panel);
+ int msm_dp_panel_timing_cfg(struct msm_dp_panel *msm_dp_panel, bool wide_bus_en);
++void msm_dp_panel_update_vtiming(struct msm_dp_panel *msm_dp_panel,
++				 const struct drm_display_mode *mode);
+ int msm_dp_panel_read_link_caps(struct msm_dp_panel *msm_dp_panel,
+ 				struct drm_connector *connector);
+ u32 msm_dp_panel_get_mode_bpp(struct msm_dp_panel *msm_dp_panel, u32 mode_max_bpp,
+diff --git a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
+index 6c806f78a..5fc5ac9bd 100644
+--- a/drivers/gpu/drm/msm/msm_atomic.c
++++ b/drivers/gpu/drm/msm/msm_atomic.c
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include <drm/drm_atomic_uapi.h>
++#include <drm/drm_blend.h>
++#include <drm/drm_self_refresh_helper.h>
+ #include <drm/drm_vblank.h>
+ 
+ #include "msm_atomic_trace.h"
+@@ -207,7 +209,32 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
+ 	if (ret)
+ 		return ret;
+ 
+-	return drm_atomic_helper_check(dev, state);
++	ret = drm_atomic_helper_check_modeset(dev, state);
++	if (ret)
++		return ret;
++
++	if (kms && kms->funcs && kms->funcs->check_seamless_mode_change) {
++		ret = kms->funcs->check_seamless_mode_change(kms, state);
++		if (ret)
++			return ret;
++	}
++
++	if (dev->mode_config.normalize_zpos) {
++		ret = drm_atomic_normalize_zpos(dev, state);
++		if (ret)
++			return ret;
++	}
++
++	ret = drm_atomic_helper_check_planes(dev, state);
++	if (ret)
++		return ret;
++
++	if (state->legacy_cursor_update)
++		state->async_update = !drm_atomic_helper_async_check(dev, state);
++
++	drm_self_refresh_helper_alter_state(state);
++
++	return ret;
+ }
+ 
+ int msm_atomic_commit_setup(struct drm_atomic_commit *state)
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index f7a077bf4..8f5967b00 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -360,6 +360,9 @@ void msm_dp_snapshot(struct msm_disp_state *disp_state, struct msm_dp *dp_displa
+ bool msm_dp_needs_periph_flush(const struct msm_dp *dp_display,
+ 			       const struct drm_display_mode *mode);
+ bool msm_dp_wide_bus_available(const struct msm_dp *dp_display);
++bool msm_dp_is_edp_active(const struct msm_dp *dp_display);
++int msm_dp_update_vtiming_seamless(struct msm_dp *dp_display,
++				   const struct drm_display_mode *mode);
+ 
+ #else
+ static inline int __init msm_dp_register(void)
+@@ -392,6 +395,17 @@ static inline bool msm_dp_wide_bus_available(const struct msm_dp *dp_display)
+ 	return false;
+ }
+ 
++static inline bool msm_dp_is_edp_active(const struct msm_dp *dp_display)
++{
++	return false;
++}
++
++static inline int msm_dp_update_vtiming_seamless(struct msm_dp *dp_display,
++						 const struct drm_display_mode *mode)
++{
++	return -ENODEV;
++}
++
+ #endif
+ 
+ #ifdef CONFIG_DRM_MSM_MDP4
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index 465a835a7..c2f94b815 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -68,6 +68,14 @@ struct msm_kms_funcs {
+ 	 */
+ 	int (*check_mode_changed)(struct msm_kms *kms, struct drm_atomic_commit *state);
+ 
++	/**
++	 * @check_seamless_mode_change:
++	 *
++	 * Called after drm_atomic_helper_check_modeset() to downgrade eligible
++	 * vertical-blanking-only mode switches into seamless timing updates.
++	 */
++	int (*check_seamless_mode_change)(struct msm_kms *kms, struct drm_atomic_commit *state);
++
+ 	/**
+ 	 * @atomic_commit_setup:
+ 	 *
