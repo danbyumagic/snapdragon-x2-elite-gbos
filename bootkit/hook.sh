@@ -392,9 +392,55 @@ BTEOF
     fi
   fi
 
+  cat > /dev/.gbos_audio_probe.sh <<'APEOF'
+#!/system/bin/sh
+AL="$1"
+[ -n "$AL" ] && [ -d "$AL" ] || exit 0
+_dumped_props=0
+_i=0
+while [ "$_i" -lt 180 ]; do
+  if [ "$_dumped_props" = 0 ] && [ "$(getprop sys.boot_completed)" = "1" ]; then
+    /system/bin/getprop > "$AL/android-props.txt" 2>&1 || true
+    /system/bin/dmesg > "$AL/android-dmesg.txt" 2>&1 || true
+    _dumped_props=1
+  fi
+  _hw=$(cat /proc/asound/card0/pcm0p/sub0/hw_params 2>/dev/null || echo missing)
+  if [ -n "$_hw" ] && [ "$_hw" != "closed" ] && [ "$_hw" != "missing" ]; then
+    {
+      echo "=== t=${_i}s (first open) ==="
+      echo "--- info ---"
+      cat /proc/asound/card0/pcm0p/sub0/info 2>&1 || true
+      echo "--- hw_params ---"
+      echo "$_hw"
+      echo "--- sw_params ---"
+      cat /proc/asound/card0/pcm0p/sub0/sw_params 2>&1 || true
+      echo "--- status #1 ---"
+      cat /proc/asound/card0/pcm0p/sub0/status 2>&1 || true
+    } > "$AL/pcm0p-live.txt" 2>&1
+    sleep 3
+    {
+      echo "=== status #2 (+3s) ==="
+      cat /proc/asound/card0/pcm0p/sub0/hw_params 2>&1 || true
+      echo "--- status ---"
+      cat /proc/asound/card0/pcm0p/sub0/status 2>&1 || true
+    } >> "$AL/pcm0p-live.txt" 2>&1
+    sync
+    break
+  fi
+  sleep 1
+  _i=$((_i + 1))
+done
+if [ "$_dumped_props" = 0 ]; then
+  /system/bin/getprop > "$AL/android-props.txt" 2>&1 || true
+  /system/bin/dmesg > "$AL/android-dmesg.txt" 2>&1 || true
+fi
+sync
+APEOF
+  chmod 0755 /dev/.gbos_audio_probe.sh
+
   cat > /tmp/gbos_logger.rc <<EOF
 # gbos: lightweight filtered logcat + one-shot A16 hardware init (no global sync loop)
-service gbos_logcat /system/bin/logcat -b main -b system -b crash -v threadtime -f $_AL/android-logcat.txt -r 4096 -n 2 drmhwc:S MESA:S auditd:S *:W
+service gbos_logcat /system/bin/logcat -b main -b system -b crash -v threadtime -f $_AL/android-logcat.txt -r 4096 -n 2 drmhwc:S MESA:S auditd:S alsa_device_profile:D alsa_device_proxy:D AHAL_AlsaUtils:D AHAL_StreamAlsa:D *:W
     user root
     group root log
     seclabel u:r:init:s0
@@ -407,13 +453,27 @@ service gbos_hw_init /system/bin/sh /dev/.gbos_hw_init.sh $_AL
     oneshot
     disabled
 
+service gbos_audio_probe /system/bin/sh /dev/.gbos_audio_probe.sh $_AL
+    user root
+    group root system audio
+    seclabel u:r:init:s0
+    oneshot
+    disabled
+
 on early-init
     setprop log.tag.drmhwc E
     setprop log.tag.MESA E
-    # Prevent choppy audio on q6apm-dai (default 5000us/2 periods collides with 480-frame DSP step)
+    setprop log.tag.alsa_device_profile D
+    setprop log.tag.alsa_device_proxy D
+    setprop log.tag.AHAL_AlsaUtils D
+    setprop log.tag.AHAL_StreamAlsa D
+    # Built-in Speaker uses profile_fill_builtin_device_info: period_size = (multiplier * burst) / period_count
+    # (defaults 1 / 4 produce sub-10ms periods below q6apm-dai's 480-frame DSP step)
+    setprop ro.hardware.audio.tinyalsa.period_count 6
+    setprop ro.hardware.audio.tinyalsa.period_size_multiplier 6
+    setprop ro.hardware.audio.tinyalsa.host_latency_ms 0
+    # USB audio devices use profile_read_device_info / profile_get_period_size
     setprop ro.audio.usb.period_us 20000
-    setprop ro.hardware.audio.tinyalsa.period_count 4
-    setprop ro.hardware.audio.tinyalsa.host_latency_ms 40
 
 on early-fs
     chmod 0666 /dev/block/by-name/misc
@@ -438,6 +498,7 @@ on boot
     chmod 0666 /sys/class/leds/asus::kbd_backlight/brightness
     start gbos_logcat
     start gbos_hw_init
+    start gbos_audio_probe
 
 on property:sys.boot_completed=1
     exec - root root -- /system/bin/sh -c "/system/bin/getprop > $_AL/android-props.txt 2>&1; /system/bin/dmesg > $_AL/android-dmesg.txt 2>&1; cat /proc/asound/card0/pcm0p/sub0/hw_params > $_AL/pcm0p-hw_params.txt 2>&1"
