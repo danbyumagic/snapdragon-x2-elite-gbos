@@ -1,0 +1,19 @@
+# Large build outputs, downloaded images, toolchains, and upstream checkouts
+build/
+dist/
+downloads/
+tools/
+upstream/
+
+# Python cache
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Disk images & archives
+*.img
+*.img.zst
+*.tar.gz
+*.cpio.gz
+*.erofs
+*.orig

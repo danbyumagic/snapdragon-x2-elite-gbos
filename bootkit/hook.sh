@@ -1,0 +1,454 @@
+# hook.sh — sourced by stage0_init.sh with Android partitions mounted at /new and ESP at /gbos
+# Editable directly on the FAT32 GBOS_ESP partition without rebuilding the kernel or initramfs.
+
+log "hook: starting Zenbook A16 hook.sh"
+
+# Point firmware loader at the ESP firmware directory during coldplug
+if [ -d "$G/firmware" ] && [ -w "$FWP" ]; then
+  if [ -f "$G/firmware/updates/ath12k/QCC2072/hw1.0/board.bin" ] && [ ! -f "$G/firmware/ath12k/QCC2072/hw1.0/board.bin" ]; then
+    mkdir -p "$G/firmware/ath12k/QCC2072/hw1.0"
+    cp "$G/firmware/updates/ath12k/QCC2072/hw1.0/board.bin" "$G/firmware/ath12k/QCC2072/hw1.0/board.bin" 2>/dev/null || true
+    log "hook: copied QCC2072 board.bin override into firmware search path"
+  fi
+  echo -n "$G/firmware" > "$FWP"
+fi
+
+# Allow 2-ch stereo playback on MultiMedia1 (hw:0,0) for Android's primary audio HAL
+# (stock GLYMUR-ASUS-Zenbook-A16-UX3607OA-tplg.bin sets channels_min=4, channels_max=4 at 0x767c)
+for _tplg in \
+  "$G/firmware/qcom/glymur/GLYMUR-ASUS-Zenbook-A16-UX3607OA-tplg.bin" \
+  "$G/firmware/updates/qcom/glymur/GLYMUR-ASUS-Zenbook-A16-UX3607OA-tplg.bin"; do
+  [ -f "$_tplg" ] || continue
+  _sz=$(stat -c %s "$_tplg" 2>/dev/null || echo 0)
+  if [ "$_sz" = 46324 ]; then
+    _tag=$(dd if="$_tplg" bs=1 skip=30268 count=20 2>/dev/null || true)
+    _ch=$(dd if="$_tplg" bs=1 skip=30332 count=8 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "$_tag" = "MultiMedia1 Playback" ] && [ "$_ch" = "0400000004000000" ]; then
+      [ -f "${_tplg}.orig" ] || cp "$_tplg" "${_tplg}.orig" 2>/dev/null || true
+      if printf '\002' | dd of="$_tplg" bs=1 seek=30332 count=1 conv=notrunc 2>/dev/null; then
+        log "hook: patched MultiMedia1 channels_min 4->2 in $_tplg"
+      else
+        log "hook: failed to patch $_tplg"
+      fi
+    elif [ "$_tag" = "MultiMedia1 Playback" ] && [ "$_ch" = "0200000004000000" ]; then
+      log "hook: $_tplg already has MultiMedia1 channels_min=2"
+    fi
+  fi
+done
+
+# Coldplug kernel modules from GBOS_ESP/gbos/modules.erofs (preferred; avoids FAT32 case collisions)
+# or unpacked GBOS_ESP/gbos/modules/lib/modules/<krel>.
+KREL=$(uname -r)
+_have_mods=0
+if [ "${HWDETECT:-1}" != 0 ] && [ -f "$G/modules.erofs" ]; then
+  log "hook: mounting module archive $G/modules.erofs -> /lib/modules"
+  [ -b /dev/loop13 ] || mknod -m 600 /dev/loop13 b 7 13 2>/dev/null || true
+  mkdir -p /lib/modules
+  if losetup -r /dev/loop13 "$G/modules.erofs" && mount -t erofs -o ro /dev/loop13 /lib/modules; then
+    _have_mods=1
+  else
+    log "hook: modules.erofs mount FAILED"
+  fi
+elif [ "${HWDETECT:-1}" != 0 ] && [ -d "$G/modules/lib/modules/$KREL" ]; then
+  log "hook: binding module tree from $G/modules/lib/modules/$KREL"
+  mkdir -p "/lib/modules/$KREL"
+  mount --bind "$G/modules/lib/modules/$KREL" "/lib/modules/$KREL" 2>/dev/null && _have_mods=1 || true
+fi
+
+if [ "$_have_mods" = 1 ]; then
+  # Preload cfg80211 with static regdomain, gpio_shared_proxy, and reset_gpio BEFORE modalias coldplug loads ath12k_wifi7 / wsa884x
+  modprobe -q cfg80211 ieee80211_regdom=US 2>/dev/null || true
+  modprobe -q gpio_shared_proxy 2>/dev/null || true
+  modprobe -q reset_gpio 2>/dev/null || true
+  modprobe -q reset_qcom_pdc 2>/dev/null || true
+  # Trigger modalias loading for all discovered devices (PCI, USB, platform, sound, I2C, HID)
+  # Hold back WCD9378 (sdw:m0217p0110) until 7630000.soundwire finishes qcom_swrm_init() below.
+  for _ma in $(find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u); do
+    case "$_ma" in *sdw:*0217*0110*) continue ;; esac
+    modprobe -q "$_ma" 2>/dev/null || true
+  done
+  # Explicitly probe key A16 drivers: QRTR/PDR (audio+battery), Wi-Fi, battery/USB-PD, HID/EC, AVF net
+  for _m in msm qrtr qrtr_mhi qrtr_smd apr qcom_pd_mapper qcom_battmgr ps883x snd_ctl_led \
+            gpio_shared_proxy reset_gpio reset_qcom_pdc ath12k_wifi7 ath12k btqca qca_bluetooth hid_asus i2c_hid_of \
+            asus_glymur_ec qcom_q6v5_pas zram tap vhost_net; do
+    modprobe -q "$_m" 2>/dev/null || true
+  done
+  # Preload netfilter/iptables modules required by Android netd (Android disables kmod autoload)
+  for _m in nfnetlink_log nfnetlink_queue xt_TCPMSS xt_NFLOG xt_NFQUEUE xt_u32 \
+            xt_state xt_conntrack xt_comment xt_length xt_limit xt_mac xt_pkttype \
+            xt_policy xt_statistic xt_string xt_time xt_CLASSIFY xt_LOG xt_cgroup \
+            xt_multiport xt_addrtype xt_esp xt_iprange xt_dscp xt_DSCP xt_hl xt_HL \
+            xt_recent xt_tcpmss xt_helper xt_hashlimit xt_connbytes xt_connlimit \
+            xt_ecn xt_CHECKSUM; do
+    modprobe -q "$_m" 2>/dev/null || true
+  done
+  log "hook: preloaded netd netfilter modules (xt_TCPMSS/xt_NFLOG/xt_u32/xt_state/etc.)"
+  if [ "${AUDIO_ENABLE:-1}" = 1 ]; then
+    # Load shared-GPIO proxy, LPASS pinctrl/clocks, SoundWire, macros, WSA amps, SDCA function, and QDSP6 first.
+    # Deliberately hold back snd_soc_wcd9378 until 7630000.soundwire finishes qcom_swrm_init() to avoid a 5s probe deadlock.
+    for _m in gpio_shared_proxy reset_gpio pinctrl_sm8650_lpass_lpi lpasscc_glymur \
+              snd_soc_wsa884x snd_soc_sdca_class_function \
+              snd_soc_lpass_wsa_macro snd_soc_lpass_rx_macro \
+              snd_soc_lpass_tx_macro snd_soc_lpass_va_macro soundwire_qcom \
+              q6core q6prm q6prm_clocks snd_q6apm q6apm_dai q6apm_lpass_dais \
+              snd_soc_x1e80100; do
+      modprobe -q "$_m" 2>/dev/null || true
+    done
+    if [ -d /sys/bus/platform/devices/7630000.soundwire ]; then
+      _i=0
+      _rs=""
+      while [ $_i -lt 50 ]; do
+        _rs=$(cat /sys/bus/platform/devices/7630000.soundwire/power/runtime_status 2>/dev/null || true)
+        case "$_rs" in active|suspended|suspending|resuming) break ;; esac
+        sleep 0.1
+        _i=$((_i + 1))
+      done
+      log "hook: 7630000.soundwire runtime_status=${_rs:-unknown} after ${_i}00ms; loading snd_soc_wcd9378"
+    fi
+    modprobe -q snd_soc_wcd9378 2>/dev/null || true
+  fi
+  mdev -s 2>/dev/null || true
+fi
+
+# Provide /dev/wlan (null-backed) so Qualcomm libwifi-hal.so wifi_load_driver / wifi_wait_for_driver_ready
+# succeed immediately against mainline ath12k_wifi7's wlan0 interface
+[ -e /dev/wlan ] || mknod -m 0666 /dev/wlan c 1 3 2>/dev/null || true
+chmod 0666 /dev/wlan 2>/dev/null || true
+
+# Ensure AVF virtualization devices are accessible to crosvm / virtualizationservice
+for _vd in /dev/kvm /dev/vhost-vsock; do
+  [ -e "$_vd" ] && chmod 0666 "$_vd" 2>/dev/null || true
+done
+
+# Allow Android system_server (KeyboardBacklightController) to write asus::kbd_backlight
+if [ -e /sys/class/leds/asus::kbd_backlight/brightness ]; then
+  chmod 0666 /sys/class/leds/asus::kbd_backlight/brightness 2>/dev/null || true
+  log "hook: enabled write permissions on asus::kbd_backlight/brightness"
+fi
+
+# Wait briefly for Wi-Fi / GPU firmware if msm or ath12k is loaded
+if grep -q '^ath12k' /proc/modules 2>/dev/null; then
+  i=0
+  while [ $i -lt 10 ] && ! ls /sys/class/net/wl* >/dev/null 2>&1; do
+    sleep 0.5; i=$((i + 1))
+  done
+  log "hook: network interfaces: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"
+fi
+
+# Configure zram swap (safe, RAM-only, no disk writeback)
+if [ -n "${ZRAM:-}" ] && [ "$ZRAM" != 0 ] && [ "$ZRAM" != off ]; then
+  if [ ! -e /sys/block/zram0/disksize ]; then
+    modprobe zram 2>/dev/null || true
+  fi
+  if [ -e /sys/block/zram0/disksize ]; then
+    _mem_kb=$(sed -n 's/^MemTotal: *\([0-9]*\) kB/\1/p' /proc/meminfo)
+    _bytes=""
+    case "$ZRAM" in
+      1|on|yes) _bytes=$((_mem_kb * 1024 / 2));;
+      *%) _p=${ZRAM%\%}; _bytes=$((_mem_kb * 1024 * _p / 100));;
+      *[Gg]) _p=${ZRAM%?}; _bytes=$((_p * 1073741824));;
+      *[Mm]) _p=${ZRAM%?}; _bytes=$((_p * 1048576));;
+    esac
+    if [ -n "$_bytes" ] && [ "$_bytes" -gt 0 ]; then
+      echo "${ZRAM_ALGO:-lz4}" > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+      echo "$_bytes" > /sys/block/zram0/disksize 2>/dev/null && \
+        mkswap /dev/zram0 >/dev/null 2>&1 && swapon /dev/zram0 2>/dev/null && \
+        log "hook: zram swap enabled ($_bytes bytes, ${ZRAM_ALGO:-lz4})" || \
+        log "hook: zram setup skipped/failed"
+    fi
+  fi
+fi
+
+# Optional software-rendering override (safe mode) or Vulkan desktop override via tmpfs overlay on build.prop
+if [ "$GPU_MODE" = "softpipe" ] || [ "${VULKAN_DESKTOP:-0}" = "1" ] || [ -n "${DENSITY:-}" ]; then
+  cp /new/vendor/build.prop /tmp/vendor_build.prop
+  if [ "$GPU_MODE" = "softpipe" ]; then
+    log "hook: GPU_MODE=softpipe -> forcing software rendering (LIBGL_ALWAYS_SOFTWARE=1)"
+    {
+      echo ""
+      echo "# Overridden by gbos.cfg GPU_MODE=softpipe"
+      echo "ro.hardware.vulkan=none"
+      echo "ro.hwui.use_vulkan=false"
+      echo "debug.renderengine.backend=skiaglthreaded"
+      echo "debug.renderengine.vulkan=false"
+      echo "debug.hwui.renderer=skiagl"
+    } >> /tmp/vendor_build.prop
+    # Export LIBGL_ALWAYS_SOFTWARE=1 to init/zygote/surfaceflinger via an init override rc
+    cat > /tmp/gbos_swrender.rc <<'EOF'
+on early-init
+    export LIBGL_ALWAYS_SOFTWARE 1
+    export GALLIUM_DRIVER softpipe
+EOF
+    if [ -f /new/vendor/etc/init/a16-gpu-override.rc ]; then
+      mount --bind /tmp/gbos_swrender.rc /new/vendor/etc/init/a16-gpu-override.rc 2>/dev/null || true
+    fi
+  fi
+  if [ "${VULKAN_DESKTOP:-0}" = "1" ] && [ "$GPU_MODE" != "softpipe" ]; then
+    log "hook: VULKAN_DESKTOP=1 -> enabling Turnip Vulkan desktop (experimental)"
+    sed -i 's/^ro\.hwui\.use_vulkan=.*/ro.hwui.use_vulkan=true/' /tmp/vendor_build.prop
+    sed -i 's/^debug\.renderengine\.backend=.*/debug.renderengine.backend=skiavkthreaded/' /tmp/vendor_build.prop
+    sed -i 's/^debug\.renderengine\.vulkan=.*/debug.renderengine.vulkan=true/' /tmp/vendor_build.prop
+    sed -i 's/^debug\.hwui\.renderer=.*/debug.hwui.renderer=skiavk/' /tmp/vendor_build.prop
+  fi
+  if [ -n "${DENSITY:-}" ]; then
+    log "hook: overriding ro.sf.lcd_density=$DENSITY"
+    sed -i '/^ro\.sf\.lcd_density=/d' /tmp/vendor_build.prop
+    echo "ro.sf.lcd_density=$DENSITY" >> /tmp/vendor_build.prop
+  fi
+  chmod 0600 /tmp/vendor_build.prop
+  mount --bind /tmp/vendor_build.prop /new/vendor/build.prop 2>/dev/null || log "hook: build.prop bind failed"
+fi
+
+# Neutralize missing/noisy system/system_ext/vendor init scripts if present
+: > /tmp/empty.rc
+for _rc in \
+  /new/system/etc/init/perfetto.rc \
+  /new/system_ext/etc/init/apgetty.rc \
+  /new/vendor/etc/init/a16-diag.rc \
+  /new/vendor/etc/init/hw/init.qti.ufs.rc \
+  /new/vendor/etc/init/hal_desktop_charge_control_default.rc \
+  /new/vendor/etc/init/suspend_notification_service.rc; do
+  [ -f "$_rc" ] && mount --bind /tmp/empty.rc "$_rc" 2>/dev/null && log "hook: masked $_rc" || true
+done
+
+# Provide a persistent 1 MiB /dev/block/by-name/misc block device for android.hardware.boot-service (IBootControl)
+_misc_img="$G/misc.img"
+if [ ! -f "$_misc_img" ]; then
+  dd if=/dev/zero of="$_misc_img" bs=1048576 count=1 2>/dev/null || true
+  sync
+fi
+if [ -f "$_misc_img" ]; then
+  _misc_loop=$(losetup -f 2>/dev/null || true)
+  if [ -n "$_misc_loop" ] && losetup "$_misc_loop" "$_misc_img" 2>/dev/null; then
+    _mlname=${_misc_loop##*/}
+    mkdir -p /dev/block/by-name
+    [ -b "/dev/block/$_mlname" ] || ln -sf "$_misc_loop" "/dev/block/$_mlname"
+    ln -sf "/dev/block/$_mlname" /dev/block/by-name/misc
+    chmod 0666 "$_misc_loop" "/dev/block/$_mlname" 2>/dev/null || true
+    log "hook: attached $_misc_img -> $_misc_loop (/dev/block/by-name/misc)"
+  else
+    log "hook: FAILED to attach $_misc_img to loop device"
+  fi
+fi
+
+# Lightweight Android-side logging + hardware post-init (reuses the masked suspend_diagnostics.rc slot)
+_logrc_slot=/new/vendor/etc/init/suspend_diagnostics.rc
+if [ -n "${N:-}" ] && [ -f "$_logrc_slot" ]; then
+  _AL="/postinstall/gbos/logs/boot-$N"
+  cat > /dev/.gbos_hw_init.sh <<'HWEOF'
+#!/system/bin/sh
+AL="$1"
+# Relax ext4 journal commit interval on USB SSD to avoid UI fsync stalls
+mount -o remount,commit=30,noatime /data 2>/dev/null || true
+
+# Ensure /dev/wlan, AVF virtualization nodes, and keyboard backlight LED stay writable after ueventd runs
+[ -e /dev/wlan ] || /system/bin/mknod -m 0666 /dev/wlan c 1 3 2>/dev/null || true
+chmod 0666 /dev/wlan 2>/dev/null || true
+chmod 0666 /dev/kvm /dev/vhost-vsock /dev/tun 2>/dev/null || true
+for _led in /sys/class/leds/*kbd_backlight*/brightness; do
+  [ -e "$_led" ] || continue
+  chown system:system "$_led" 2>/dev/null || true
+  chmod 0666 "$_led" 2>/dev/null || true
+done
+
+# Battery optimizations: s2idle suspend, schedutil CPU governor, safe PCIe runtime PM (skip storage/USB)
+echo s2idle > /sys/power/mem_sleep 2>/dev/null || true
+for _gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+  [ -w "$_gov" ] && echo schedutil > "$_gov" 2>/dev/null || true
+done
+for _pcidev in /sys/bus/pci/devices/*; do
+  [ -f "$_pcidev/class" ] && [ -w "$_pcidev/power/control" ] || continue
+  _cls=$(cat "$_pcidev/class" 2>/dev/null || true)
+  case "$_cls" in
+    0x01*|0x0c03*) continue ;;
+  esac
+  echo auto > "$_pcidev/power/control" 2>/dev/null || true
+done
+
+# Wait up to 30s for GLYMUR ALSA sound card (ADSP + qcom_pd_mapper + reset_gpio + SoundWire)
+C=""
+i=0
+while [ $i -lt 30 ]; do
+  if [ -f /proc/asound/cards ]; then
+    C=$(sed -n 's/^ *\([0-9][0-9]*\) \[GLYMUR.*/\1/p' /proc/asound/cards | head -n 1)
+    [ -z "$C" ] && C=$(sed -n 's/^ *\([0-9][0-9]*\) \[.*/\1/p' /proc/asound/cards | head -n 1)
+    [ -n "$C" ] && break
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+
+# Apply Zenbook A16 AudioReach MultiMedia1 -> WSA/WSA2 + 4x WSA8845 speakers + VA DMIC route
+if [ -n "$C" ] && [ -x /system/bin/tinymix ]; then
+  chmod 0666 /dev/snd/* 2>/dev/null || true
+  tm() { /system/bin/tinymix -D "$C" "$1" "$2" >/dev/null 2>&1 || true; }
+  tm 'WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 1
+  tm 'MultiMedia2 Mixer VA_CODEC_DMA_TX_0' 1
+  for M in WSA WSA2; do
+    tm "$M WSA RX0 MUX" AIF1_PB
+    tm "$M WSA RX1 MUX" AIF1_PB
+    tm "$M WSA_RX0 INP0" RX0
+    tm "$M WSA_RX1 INP0" RX1
+    tm "$M WSA_COMP1 Switch" 1
+    tm "$M WSA_COMP2 Switch" 1
+    tm "$M WSA_RX0 Digital Volume" 81
+    tm "$M WSA_RX1 Digital Volume" 77
+  done
+  for S in WooferLeft TweeterLeft WooferRight TweeterRight; do
+    tm "$S COMP Switch" 1
+    tm "$S BOOST Switch" 1
+    tm "$S DAC Switch" 1
+    tm "$S PBR Switch" 1
+    tm "$S VISENSE Switch" 0
+    tm "$S WSA MODE" 0
+    tm "$S PA Volume" 6
+  done
+  tm 'VA DEC0 MUX' VA_DMIC
+  tm 'VA DMIC MUX0' DMIC0
+  tm 'VA_AIF1_CAP Mixer DEC0' 1
+  tm 'VA_DEC0 Volume' 100
+  tm 'VA DEC1 MUX' VA_DMIC
+  tm 'VA DMIC MUX1' DMIC1
+  tm 'VA_AIF1_CAP Mixer DEC1' 1
+  tm 'VA_DEC1 Volume' 100
+fi
+
+# Save one-shot post-boot hardware + dmesg snapshot (no global sync to avoid USB I/O stalls)
+if [ -n "$AL" ] && [ -d "$AL" ]; then
+  {
+    echo "=== DF /data ==="; df -h /data 2>&1
+    echo "=== SOUND CARDS ==="; cat /proc/asound/cards 2>&1; cat /proc/asound/pcm 2>&1; ls -la /dev/snd/ 2>&1
+    echo "=== SOUNDWIRE SLAVES ==="
+    for _sd in /sys/bus/soundwire/devices/*; do
+      [ -f "$_sd/status" ] && echo "  $(basename "$_sd"): $(cat "$_sd/status" 2>/dev/null)"
+    done
+    [ -n "$C" ] && [ -x /system/bin/tinymix ] && { echo "=== TINYMIX (Speaker/WSA) ==="; /system/bin/tinymix -D "$C" 2>&1 | grep -iE 'WSA|Woofer|Tweeter|MultiMedia1' | head -n 45; }
+    echo "=== POWER SUPPLY ==="
+    for _ps in /sys/class/power_supply/*; do
+      [ -d "$_ps" ] || continue
+      echo "  $_ps: type=$(cat "$_ps/type" 2>/dev/null) status=$(cat "$_ps/status" 2>/dev/null) cap=$(cat "$_ps/capacity" 2>/dev/null) online=$(cat "$_ps/online" 2>/dev/null)"
+    done
+    echo "=== KBD BACKLIGHT ==="; ls -la /sys/class/leds/*kbd_backlight*/brightness 2>&1
+    echo "=== WLAN ==="; ls -la /dev/wlan 2>&1; ip link show wlan0 2>&1
+    echo "=== KVM / VSOCK / POWER ==="
+    ls -la /dev/kvm /dev/vhost-vsock /dev/tun 2>&1
+    echo "mem_sleep: $(cat /sys/power/mem_sleep 2>&1)"
+    echo "policy0 governor: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>&1)"
+    echo "=== USB SPEEDS ==="
+    for _u in /sys/bus/usb/devices/*/speed; do
+      [ -f "$_u" ] || continue
+      _d=${_u%/speed}
+      echo "  $(basename "$_d"): speed=$(cat "$_u" 2>/dev/null) product=$(cat "$_d/product" 2>/dev/null)"
+    done
+  } > "$AL/hw-postboot.txt" 2>&1
+  /system/bin/dmesg > "$AL/android-dmesg.txt" 2>&1 || true
+fi
+HWEOF
+  chmod 0755 /dev/.gbos_hw_init.sh
+
+  cat > /tmp/gbos_logger.rc <<EOF
+# gbos: lightweight filtered logcat + one-shot A16 hardware init (no global sync loop)
+service gbos_logcat /system/bin/logcat -b main -b system -b crash -v threadtime -f $_AL/android-logcat.txt -r 4096 -n 2 drmhwc:S MESA:S auditd:S *:W
+    user root
+    group root log
+    seclabel u:r:init:s0
+    disabled
+
+service gbos_hw_init /system/bin/sh /dev/.gbos_hw_init.sh $_AL
+    user root
+    group root system audio
+    seclabel u:r:init:s0
+    oneshot
+    disabled
+
+on early-init
+    setprop log.tag.drmhwc E
+    setprop log.tag.MESA E
+
+on early-fs
+    chmod 0666 /dev/block/by-name/misc
+    chmod 0666 /dev/wlan
+    chmod 0666 /dev/kvm
+    chmod 0666 /dev/vhost-vsock
+
+on post-fs
+    chmod 0666 /dev/block/by-name/misc
+    chmod 0666 /dev/wlan
+    chmod 0666 /dev/kvm
+    chmod 0666 /dev/vhost-vsock
+    chown system system /sys/class/leds/asus::kbd_backlight/brightness
+    chmod 0666 /sys/class/leds/asus::kbd_backlight/brightness
+    start gbos_logcat
+
+on boot
+    chmod 0666 /dev/wlan
+    chmod 0666 /dev/kvm
+    chmod 0666 /dev/vhost-vsock
+    chown system system /sys/class/leds/asus::kbd_backlight/brightness
+    chmod 0666 /sys/class/leds/asus::kbd_backlight/brightness
+    start gbos_logcat
+    start gbos_hw_init
+
+on property:sys.boot_completed=1
+    exec - root root -- /system/bin/sh -c "/system/bin/getprop > $_AL/android-props.txt 2>&1; /system/bin/dmesg > $_AL/android-dmesg.txt 2>&1"
+EOF
+  mount --bind /tmp/gbos_logger.rc "$_logrc_slot" 2>/dev/null \
+    && log "hook: installed lightweight Android logger + hw_init -> $_AL" \
+    || log "hook: Android logger install FAILED"
+fi
+
+# Hide incompatible stock 6.18 .ko modules from ueventd / init-insmod-sh (our 7.3.10 modules live in gbos/modules.erofs)
+for _md in /new/vendor_dlkm/lib/modules /new/system_dlkm/lib/modules /new/vendor/lib/modules; do
+  [ -d "$_md" ] && mount -t tmpfs -o ro,mode=0755 tmpfs "$_md" 2>/dev/null && log "hook: masked stock 6.18 modules at $_md" || true
+done
+
+# Always sanitize fstab.android-desktop (protect GBOS_ESP FAT32 & internal Windows NVMe, skip absent QTI partitions and already-mounted /data)
+if [ -n "${ESP_DEV:-}" ]; then
+  _esp_name=${ESP_DEV##*/}
+  _parent_dir=$(readlink -f "/sys/class/block/$_esp_name/.." 2>/dev/null || true)
+  _parent_name=${_parent_dir##*/}
+  if [ -n "$_parent_name" ]; then
+    log "hook: ESP resides on $_parent_name ($_esp_name)"
+  fi
+fi
+for _fs in /new/vendor/etc/fstab.*; do
+  [ -f "$_fs" ] || continue
+  _fb=$(basename "$_fs")
+  _ft="/tmp/$_fb"
+  if [ "$_fb" = "fstab.android-desktop" ]; then
+    sed \
+      -e '/voldmanaged=usb/s/^/#gbos-esp-guard# /' \
+      -e '/^[^#]*\/nvme\/nvme\[1-9\][^[:space:]]*[[:space:]].*voldmanaged=/d' \
+      -e '/^\/dev\/block\/by-name\/\(persist\|modem\|dsp\|bluetooth\)[[:space:]]/s/^/#gbos-absent-qti# /' \
+      -e 's#^/dev/block/by-name/userdata[[:space:]][[:space:]]*#LABEL=gbos-data-mounted-by-stage0 #' \
+      "$_fs" > "$_ft"
+    if mount --bind "$_ft" "$_fs" 2>/dev/null; then
+      log "hook: applied fstab overlay on $_fs (USB/NVMe guards, absent QTI partitions & duplicate userdata skipped)"
+    else
+      log "hook: fstab overlay FAILED on $_fs"
+    fi
+  elif grep -q 'voldmanaged=usb' "$_fs" 2>/dev/null; then
+    sed '/voldmanaged=usb/s/^/#gbos-esp-guard# /' "$_fs" > "$_ft"
+    mount --bind "$_ft" "$_fs" 2>/dev/null && log "hook: guarded vold USB rule in $_fs" || true
+  fi
+done
+
+# Save hardware inventory for troubleshooting
+if [ "${DEBUG_LOGS:-1}" = "1" ] && [ -n "${L:-}" ] && [ -d "$L" ]; then
+  {
+    echo "=== UNAME ==="; uname -a
+    echo "=== CMDLINE ==="; cat /proc/cmdline
+    echo "=== MODULES ==="; lsmod 2>/dev/null || cat /proc/modules
+    echo "=== DRM ==="; ls -la /sys/class/drm/ /dev/dri/ 2>/dev/null
+    for _c in /sys/class/drm/card[0-9]*; do
+      [ -d "$_c" ] || continue
+      echo "  $_c -> driver=$(readlink "$_c/device/driver" 2>/dev/null)"
+    done
+    echo "=== NET ==="; ls -la /sys/class/net/ 2>/dev/null
+    echo "=== INPUT ==="; cat /proc/bus/input/devices 2>/dev/null
+    echo "=== SOUND ==="; cat /proc/asound/cards 2>/dev/null
+    echo "=== BLOCK ==="; ls -la /dev/block/ /sys/class/block/ 2>/dev/null
+    echo "=== MOUNTS ==="; cat /proc/mounts
+  } > "$L/hwdetect.txt" 2>&1
+  log "hook: wrote $L/hwdetect.txt"
+fi

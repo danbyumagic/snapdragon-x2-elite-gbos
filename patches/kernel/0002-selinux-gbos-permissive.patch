@@ -1,0 +1,26 @@
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+index 0b131364f..e8494a4d6 100644
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -129,6 +129,10 @@ static ssize_t sel_read_enforce(struct file *filp, char __user *buf,
+ }
+ 
+ #ifdef CONFIG_SECURITY_SELINUX_DEVELOP
++static bool gbos_permissive;
++static int __init gbos_permissive_setup(char *s) { gbos_permissive = true; return 1; }
++__setup("gbos_permissive", gbos_permissive_setup);
++
+ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
+ 				 size_t count, loff_t *ppos)
+ 
+@@ -154,6 +158,10 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
+ 		goto out;
+ 
+ 	new_value = !!scan_value;
++	if (gbos_permissive && new_value) {
++		pr_warn_once("SELinux: gbos_permissive: ignoring setenforce 1\n");
++		new_value = 0;
++	}
+ 
+ 	old_value = enforcing_enabled();
+ 	if (new_value != old_value) {
