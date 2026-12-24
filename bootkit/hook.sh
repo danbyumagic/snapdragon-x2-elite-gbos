@@ -392,55 +392,93 @@ BTEOF
     fi
   fi
 
-  cat > /dev/.gbos_audio_probe.sh <<'APEOF'
+  cat > /dev/.gbos_display_probe.sh <<'DPEOF'
 #!/system/bin/sh
 AL="$1"
 [ -n "$AL" ] && [ -d "$AL" ] || exit 0
-_dumped_props=0
-_i=0
-while [ "$_i" -lt 180 ]; do
-  if [ "$_dumped_props" = 0 ] && [ "$(getprop sys.boot_completed)" = "1" ]; then
-    /system/bin/getprop > "$AL/android-props.txt" 2>&1 || true
-    /system/bin/dmesg > "$AL/android-dmesg.txt" 2>&1 || true
-    _dumped_props=1
-  fi
-  _hw=$(cat /proc/asound/card0/pcm0p/sub0/hw_params 2>/dev/null || echo missing)
-  if [ -n "$_hw" ] && [ "$_hw" != "closed" ] && [ "$_hw" != "missing" ]; then
-    {
-      echo "=== t=${_i}s (first open) ==="
-      echo "--- info ---"
-      cat /proc/asound/card0/pcm0p/sub0/info 2>&1 || true
-      echo "--- hw_params ---"
-      echo "$_hw"
-      echo "--- sw_params ---"
-      cat /proc/asound/card0/pcm0p/sub0/sw_params 2>&1 || true
-      echo "--- status #1 ---"
-      cat /proc/asound/card0/pcm0p/sub0/status 2>&1 || true
-    } > "$AL/pcm0p-live.txt" 2>&1
-    sleep 3
-    {
-      echo "=== status #2 (+3s) ==="
-      cat /proc/asound/card0/pcm0p/sub0/hw_params 2>&1 || true
-      echo "--- status ---"
-      cat /proc/asound/card0/pcm0p/sub0/status 2>&1 || true
-    } >> "$AL/pcm0p-live.txt" 2>&1
-    sync
+export PATH=/system/bin:/system/xbin:/vendor/bin
+
+# Wait for SurfaceFlinger, DisplayManagerService, and desktop UI to settle
+sleep 5
+
+# Save raw eDP EDID binary (first non-empty eDP connector)
+for _edid in /sys/class/drm/card*-eDP-*/edid; do
+  if [ -r "$_edid" ] && [ -s "$_edid" ]; then
+    cp "$_edid" "$AL/edid.bin" 2>/dev/null || true
     break
   fi
-  sleep 1
-  _i=$((_i + 1))
 done
-if [ "$_dumped_props" = 0 ]; then
-  /system/bin/getprop > "$AL/android-props.txt" 2>&1 || true
-  /system/bin/dmesg > "$AL/android-dmesg.txt" 2>&1 || true
-fi
+
+{
+  echo "=== DRM SYSFS ==="
+  ls -la /sys/class/drm/ 2>&1 || true
+  for _c in /sys/class/drm/card[0-9]*-*; do
+    [ -d "$_c" ] || continue
+    echo "--- CONNECTOR: $_c ---"
+    for _f in status enabled dpms modes vrr_capable; do
+      if [ -r "$_c/$_f" ]; then
+        echo "[$_f]"
+        cat "$_c/$_f" 2>&1 || true
+      fi
+    done
+    if [ -r "$_c/edid" ] && [ -s "$_c/edid" ]; then
+      echo "[edid_hex]"
+      if command -v od >/dev/null 2>&1; then
+        od -An -tx1 -v "$_c/edid" 2>&1 || true
+      elif command -v base64 >/dev/null 2>&1; then
+        echo "(base64 fallback)"
+        base64 "$_c/edid" 2>&1 || true
+      fi
+    fi
+  done
+
+  echo "=== DEBUGFS MOUNT & DRI ==="
+  if ! grep -q ' /sys/kernel/debug ' /proc/mounts 2>/dev/null; then
+    mount -t debugfs none /sys/kernel/debug 2>&1 || true
+  fi
+  find /sys/kernel/debug/dri -maxdepth 3 2>&1 || true
+
+  echo "=== DP_DEBUG ==="
+  for _dp in $(find /sys/kernel/debug/dri -maxdepth 3 -name dp_debug 2>/dev/null); do
+    echo "--- $_dp ---"
+    cat "$_dp" 2>&1 || true
+  done
+
+  echo "=== DRI ATOMIC STATE ==="
+  for _st in /sys/kernel/debug/dri/*/state; do
+    [ -r "$_st" ] || continue
+    echo "--- $_st ---"
+    cat "$_st" 2>&1 || true
+  done
+
+  echo "=== REFRESH / DISPLAY PROPS ==="
+  /system/bin/getprop 2>&1 | grep -iE 'surface_flinger|refresh|hwc|display|fps|frame_rate|vrr' || true
+
+  echo "=== SETTINGS (refresh/rate/display) ==="
+  for _ns in system global secure; do
+    echo "--- settings $_ns ---"
+    /system/bin/cmd settings list "$_ns" 2>&1 | grep -iE 'refresh|rate|display|frame|smooth' || true
+  done
+
+  echo "=== SF DISPLAY-ID & CMD DISPLAY ==="
+  echo "--- SurfaceFlinger --display-id ---"
+  /system/bin/dumpsys -t 15 SurfaceFlinger --display-id 2>&1 || true
+  echo "--- cmd display get-displays ---"
+  /system/bin/cmd display get-displays 2>&1 || true
+} > "$AL/display-info.txt" 2>&1
+
+/system/bin/dumpsys -t 15 SurfaceFlinger > "$AL/sf-dump.txt" 2>&1 || true
+/system/bin/dumpsys -t 15 display > "$AL/display-dump.txt" 2>&1 || true
+/system/bin/getprop > "$AL/android-props.txt" 2>&1 || true
+/system/bin/dmesg > "$AL/android-dmesg.txt" 2>&1 || true
 sync
-APEOF
-  chmod 0755 /dev/.gbos_audio_probe.sh
+exit 0
+DPEOF
+  chmod 0755 /dev/.gbos_display_probe.sh
 
   cat > /tmp/gbos_logger.rc <<EOF
 # gbos: lightweight filtered logcat + one-shot A16 hardware init (no global sync loop)
-service gbos_logcat /system/bin/logcat -b main -b system -b crash -v threadtime -f $_AL/android-logcat.txt -r 4096 -n 2 drmhwc:S MESA:S auditd:S alsa_device_profile:D alsa_device_proxy:D AHAL_AlsaUtils:D AHAL_StreamAlsa:D *:W
+service gbos_logcat /system/bin/logcat -b main -b system -b crash -v threadtime -f $_AL/android-logcat.txt -r 4096 -n 2 drmhwc:S MESA:S auditd:S *:W
     user root
     group root log
     seclabel u:r:init:s0
@@ -453,9 +491,9 @@ service gbos_hw_init /system/bin/sh /dev/.gbos_hw_init.sh $_AL
     oneshot
     disabled
 
-service gbos_audio_probe /system/bin/sh /dev/.gbos_audio_probe.sh $_AL
+service gbos_display_probe /system/bin/sh /dev/.gbos_display_probe.sh $_AL
     user root
-    group root system audio
+    group root system graphics
     seclabel u:r:init:s0
     oneshot
     disabled
@@ -463,10 +501,6 @@ service gbos_audio_probe /system/bin/sh /dev/.gbos_audio_probe.sh $_AL
 on early-init
     setprop log.tag.drmhwc E
     setprop log.tag.MESA E
-    setprop log.tag.alsa_device_profile D
-    setprop log.tag.alsa_device_proxy D
-    setprop log.tag.AHAL_AlsaUtils D
-    setprop log.tag.AHAL_StreamAlsa D
     # Built-in Speaker uses profile_fill_builtin_device_info: period_size = (multiplier * burst) / period_count
     # (defaults 1 / 4 produce sub-10ms periods below q6apm-dai's 480-frame DSP step)
     setprop ro.hardware.audio.tinyalsa.period_count 6
@@ -498,10 +532,10 @@ on boot
     chmod 0666 /sys/class/leds/asus::kbd_backlight/brightness
     start gbos_logcat
     start gbos_hw_init
-    start gbos_audio_probe
 
 on property:sys.boot_completed=1
-    exec - root root -- /system/bin/sh -c "/system/bin/getprop > $_AL/android-props.txt 2>&1; /system/bin/dmesg > $_AL/android-dmesg.txt 2>&1; cat /proc/asound/card0/pcm0p/sub0/hw_params > $_AL/pcm0p-hw_params.txt 2>&1"
+    exec - root root -- /system/bin/sh -c "/system/bin/getprop > $_AL/android-props.txt 2>&1; /system/bin/dmesg > $_AL/android-dmesg.txt 2>&1"
+    start gbos_display_probe
 EOF
   if [ "$_have_bt_hal" = 1 ]; then
     cat >> /tmp/gbos_logger.rc <<EOF
