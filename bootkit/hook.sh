@@ -346,11 +346,51 @@ if [ -n "$AL" ] && [ -d "$AL" ]; then
       _d=${_u%/speed}
       echo "  $(basename "$_d"): speed=$(cat "$_u" 2>/dev/null) product=$(cat "$_d/product" 2>/dev/null)"
     done
+    echo "=== AUDIO TUNING / BT ==="
+    echo "ro.audio.usb.period_us=$(getprop ro.audio.usb.period_us)"
+    echo "ro.hardware.audio.tinyalsa.period_count=$(getprop ro.hardware.audio.tinyalsa.period_count)"
+    echo "ro.hardware.audio.tinyalsa.host_latency_ms=$(getprop ro.hardware.audio.tinyalsa.host_latency_ms)"
+    ls -la /dev/gbos_bt /dev/.gbos_bt_bridge /dev/.gbos_bt_hal 2>&1
+    cat /proc/asound/card0/pcm0p/sub0/hw_params 2>&1 || true
+    ps -A 2>/dev/null | grep -iE 'bt_bridge|bt_hal|bluetooth|audio-hal' || true
   } > "$AL/hw-postboot.txt" 2>&1
   /system/bin/dmesg > "$AL/android-dmesg.txt" 2>&1 || true
 fi
 HWEOF
   chmod 0755 /dev/.gbos_hw_init.sh
+
+  _have_bt_hal=0
+  if [ -f "$G/bt_hci_bridge" ] && [ -f "$G/android.hardware.bluetooth-service.cuttlefish" ]; then
+    if cp "$G/bt_hci_bridge" /dev/.gbos_bt_bridge && \
+       cp "$G/android.hardware.bluetooth-service.cuttlefish" /dev/.gbos_bt_hal; then
+      chmod 0755 /dev/.gbos_bt_bridge /dev/.gbos_bt_hal
+      cat > /dev/.gbos_bt_bridge.sh <<'BREOF'
+#!/system/bin/sh
+AL="$1"
+exec /dev/.gbos_bt_bridge 0 /dev/gbos_bt > "$AL/bt-bridge.log" 2>&1
+BREOF
+      chmod 0755 /dev/.gbos_bt_bridge.sh
+      cat > /dev/.gbos_bt_start.sh <<'BTEOF'
+#!/system/bin/sh
+AL="$1"
+i=0
+while [ $i -lt 40 ] && [ ! -e /dev/gbos_bt ]; do
+  sleep 0.5
+  i=$((i + 1))
+done
+if [ ! -e /dev/gbos_bt ]; then
+  echo "gbos_bt_start: /dev/gbos_bt never appeared" > "$AL/bt-hal.log" 2>&1
+  exit 1
+fi
+exec /dev/.gbos_bt_hal --serial /dev/gbos_bt > "$AL/bt-hal.log" 2>&1
+BTEOF
+      chmod 0755 /dev/.gbos_bt_start.sh
+      _have_bt_hal=1
+      log "hook: staged bt_hci_bridge + Cuttlefish BT AIDL HAL to /dev"
+    else
+      log "hook: failed to stage BT bridge binaries to /dev"
+    fi
+  fi
 
   cat > /tmp/gbos_logger.rc <<EOF
 # gbos: lightweight filtered logcat + one-shot A16 hardware init (no global sync loop)
@@ -370,6 +410,10 @@ service gbos_hw_init /system/bin/sh /dev/.gbos_hw_init.sh $_AL
 on early-init
     setprop log.tag.drmhwc E
     setprop log.tag.MESA E
+    # Prevent choppy audio on q6apm-dai (default 5000us/2 periods collides with 480-frame DSP step)
+    setprop ro.audio.usb.period_us 20000
+    setprop ro.hardware.audio.tinyalsa.period_count 4
+    setprop ro.hardware.audio.tinyalsa.host_latency_ms 40
 
 on early-fs
     chmod 0666 /dev/block/by-name/misc
@@ -396,8 +440,30 @@ on boot
     start gbos_hw_init
 
 on property:sys.boot_completed=1
-    exec - root root -- /system/bin/sh -c "/system/bin/getprop > $_AL/android-props.txt 2>&1; /system/bin/dmesg > $_AL/android-dmesg.txt 2>&1"
+    exec - root root -- /system/bin/sh -c "/system/bin/getprop > $_AL/android-props.txt 2>&1; /system/bin/dmesg > $_AL/android-dmesg.txt 2>&1; cat /proc/asound/card0/pcm0p/sub0/hw_params > $_AL/pcm0p-hw_params.txt 2>&1"
 EOF
+  if [ "$_have_bt_hal" = 1 ]; then
+    cat >> /tmp/gbos_logger.rc <<EOF
+
+service gbos_bt_bridge /system/bin/sh /dev/.gbos_bt_bridge.sh $_AL
+    user root
+    group root bluetooth net_bt net_bt_admin system
+    seclabel u:r:init:s0
+    oneshot
+    disabled
+
+service gbos_bt_hal /system/bin/sh /dev/.gbos_bt_start.sh $_AL
+    user root
+    group root bluetooth net_bt net_bt_admin system
+    seclabel u:r:init:s0
+    oneshot
+    disabled
+
+on boot
+    start gbos_bt_bridge
+    start gbos_bt_hal
+EOF
+  fi
   mount --bind /tmp/gbos_logger.rc "$_logrc_slot" 2>/dev/null \
     && log "hook: installed lightweight Android logger + hw_init -> $_AL" \
     || log "hook: Android logger install FAILED"
