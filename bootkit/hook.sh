@@ -208,13 +208,22 @@ fi
 : > /tmp/empty.rc
 for _rc in \
   /new/system/etc/init/perfetto.rc \
+  /new/system/etc/init/timberslide.rc \
+  /new/system/etc/init/udsattestation.rc \
+  /new/system/etc/init/pinweaver_storaged.rc \
   /new/system_ext/etc/init/apgetty.rc \
   /new/vendor/etc/init/a16-diag.rc \
   /new/vendor/etc/init/hw/init.qti.ufs.rc \
   /new/vendor/etc/init/hal_desktop_charge_control_default.rc \
-  /new/vendor/etc/init/suspend_notification_service.rc; do
+  /new/vendor/etc/init/suspend_notification_service.rc \
+  /new/vendor/etc/init/touchpad-inhibitor-service.rc \
+  /new/vendor/etc/init/vendor.qti.adsprpc-guestos-service.rc \
+  /new/vendor/etc/init/vendor.qti.audio-adsprpc-service.rc \
+  /new/vendor/etc/init/vendor.qti.cdsprpc-service.rc \
+  /new/vendor/etc/init/vendor.sensors.sscrpcd.rc; do
   [ -f "$_rc" ] && mount --bind /tmp/empty.rc "$_rc" 2>/dev/null && log "hook: masked $_rc" || true
 done
+log "hook: s2idle power rules active (v2)"
 
 # Provide a persistent 1 MiB /dev/block/by-name/misc block device for android.hardware.boot-service (IBootControl)
 _misc_img="$G/misc.img"
@@ -368,6 +377,14 @@ if [ -n "$AL" ] && [ -d "$AL" ]; then
     echo "=== KVM / VSOCK / POWER ==="
     ls -la /dev/kvm /dev/vhost-vsock /dev/tun 2>&1
     echo "mem_sleep: $(cat /sys/power/mem_sleep 2>&1)"
+    echo "wake_lock: $(cat /sys/power/wake_lock 2>&1)"
+    echo "wakeup_count: $(cat /sys/power/wakeup_count 2>&1)"
+    for _p in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0 \
+              /sys/bus/platform/devices/a400000.usb /sys/bus/platform/devices/a600000.usb /sys/bus/platform/devices/a800000.usb \
+              /sys/bus/platform/devices/6c80000.soundwire /sys/bus/platform/devices/6ca0000.soundwire; do
+      [ -d "$_p" ] || continue
+      echo "  $(basename "$_p"): ctrl=$(cat "$_p/power/control" 2>/dev/null) status=$(cat "$_p/power/runtime_status" 2>/dev/null) wakeup=$(cat "$_p/power/wakeup" 2>/dev/null)"
+    done
     echo "policy0 avail: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors 2>&1)"
     echo "policy0 governor: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>&1)"
     echo "=== USB SPEEDS ==="
@@ -513,7 +530,7 @@ DPEOF
 
   cat > /tmp/gbos_logger.rc <<EOF
 # gbos: lightweight filtered logcat + one-shot A16 hardware init (no global sync loop)
-service gbos_logcat /system/bin/logcat -b main -b system -b crash -v threadtime -f $_AL/android-logcat.txt -r 4096 -n 2 drmhwc:S MESA:S auditd:S *:W
+service gbos_logcat /system/bin/logcat -b main -b system -b crash -v threadtime -f $_AL/android-logcat.txt -r 4096 -n 2 drmhwc:S MESA:S auditd:S PowerManagerService:I android.system.suspend-service:I *:W
     user root
     group root log
     seclabel u:r:init:s0
