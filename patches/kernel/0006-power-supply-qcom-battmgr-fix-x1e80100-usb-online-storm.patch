@@ -1,0 +1,24 @@
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index f01179af1..18849022c 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -1627,8 +1627,17 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
+ 		source = le32_to_cpu(resp->status.charging_source);
+ 		qcom_battmgr_sc8280xp_set_online(battmgr->ac_psy, &battmgr->ac.online,
+ 						 source == BATTMGR_CHARGING_SOURCE_AC);
+-		qcom_battmgr_sc8280xp_set_online(battmgr->usb_psy, &battmgr->usb.online,
+-						 source == BATTMGR_CHARGING_SOURCE_USB);
++		/*
++		 * On X1E80100/Glymur, usb_psy uses x1e80100_usb_psy_desc which
++		 * queries BATTMGR_USB_PROPERTY_GET(USB_ONLINE) per port. Writing
++		 * battmgr->usb.online from BATTMGR_BAT_STATUS conflicts with
++		 * USB_ONLINE when the charger is on another port or reports 0,
++		 * toggling online 0<->1 on every read and causing an infinite
++		 * power_supply_changed() uevent storm.
++		 */
++		if (battmgr->variant != QCOM_BATTMGR_X1E80100)
++			qcom_battmgr_sc8280xp_set_online(battmgr->usb_psy, &battmgr->usb.online,
++							 source == BATTMGR_CHARGING_SOURCE_USB);
+ 		qcom_battmgr_sc8280xp_set_online(battmgr->wls_psy, &battmgr->wireless.online,
+ 						 source == BATTMGR_CHARGING_SOURCE_WIRELESS);
+ 		if (battmgr->info.last_full_capacity != 0) {

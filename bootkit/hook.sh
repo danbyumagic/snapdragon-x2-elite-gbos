@@ -288,9 +288,9 @@ if [ -n "$C" ] && [ -x /system/bin/tinymix ]; then
   tm 'MultiMedia2 Mixer VA_CODEC_DMA_TX_0' 1
   for M in WSA WSA2; do
     tm "$M WSA RX0 MUX" AIF1_PB
-    tm "$M WSA RX1 MUX" AIF1_PB
+    tm "$M WSA RX1 MUX" ZERO
     tm "$M WSA_RX0 INP0" RX0
-    tm "$M WSA_RX1 INP0" RX1
+    tm "$M WSA_RX1 INP0" RX0
     tm "$M WSA_COMP1 Switch" 1
     tm "$M WSA_COMP2 Switch" 1
     tm "$M WSA_RX0 Digital Volume" 81

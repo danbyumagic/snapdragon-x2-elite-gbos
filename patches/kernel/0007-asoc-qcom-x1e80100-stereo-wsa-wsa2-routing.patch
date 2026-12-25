@@ -1,0 +1,34 @@
+diff --git a/sound/soc/qcom/x1e80100.c b/sound/soc/qcom/x1e80100.c
+index 213d7f451..ebc64f096 100644
+--- a/sound/soc/qcom/x1e80100.c
++++ b/sound/soc/qcom/x1e80100.c
+@@ -149,6 +149,29 @@ static int x1e80100_snd_prepare(struct snd_pcm_substream *substream)
+ 	switch (cpu_dai->id) {
+ 	case WSA_CODEC_DMA_RX_0:
+ 	case WSA_CODEC_DMA_RX_1:
++		if (cpu_dai->id == WSA_CODEC_DMA_RX_0 && channels == 2 &&
++		    rtd->dai_link->num_codecs >= 8) {
++			/*
++			 * On 4-speaker WSA+WSA2 systems (e.g. Zenbook A16),
++			 * WSA drives left (Ch1/Ch2 = bits 0/1) and WSA2 drives
++			 * right (Ch1/Ch2 = bits 2/3). Route 2-ch stereo FL to
++			 * WSA Ch1 (bit 0) and FR to WSA2 Ch1 (bit 2).
++			 */
++			static const unsigned int wsa_wsa2_2ch_map[4] = {
++				PCM_CHANNEL_FL,	/* WSA  Ch1 (Left)  */
++				0,		/* WSA  Ch2         */
++				PCM_CHANNEL_FR,	/* WSA2 Ch1 (Right) */
++				0,		/* WSA2 Ch2         */
++			};
++
++			ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL,
++							  ARRAY_SIZE(wsa_wsa2_2ch_map),
++							  wsa_wsa2_2ch_map);
++			if (ret)
++				return ret;
++			break;
++		}
++
+ 		ret = x1e80100_snd_hw_map_channels(rx_slot, channels);
+ 		if (ret)
+ 			return ret;
