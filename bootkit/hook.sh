@@ -258,6 +258,13 @@ done
 
 # Battery optimizations: s2idle suspend, schedutil CPU governor, safe PCIe runtime PM (skip storage/USB)
 echo s2idle > /sys/power/mem_sleep 2>/dev/null || true
+# Prevent opportunistic s2idle suspend from crashing/shutting off on lid-close until s2idle resume is fixed;
+# lid-close still turns off the OLED and locks cleanly while CPUs drop into PSCI deep-idle.
+# Set ALLOW_S2IDLE=1 in /gbos/gbos.cfg to test full s2idle suspend.
+[ -f /postinstall/gbos/gbos.cfg ] && . /postinstall/gbos/gbos.cfg 2>/dev/null || true
+if [ "${ALLOW_S2IDLE:-0}" != 1 ] && [ -w /sys/power/wake_lock ]; then
+  echo gbos_no_s2idle > /sys/power/wake_lock 2>/dev/null || true
+fi
 for _gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
   [ -w "$_gov" ] && echo schedutil > "$_gov" 2>/dev/null || true
 done
