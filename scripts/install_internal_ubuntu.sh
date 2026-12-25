@@ -246,6 +246,33 @@ else
 fi
 rm -rf "$TARGET_DIR/firmware"
 cp -a "$ESP_MNT/gbos/firmware" "$TARGET_DIR/firmware"
+if [[ -d "$ESP_MNT/gbos/tweaks" ]]; then
+  rm -rf "$TARGET_DIR/tweaks"
+  cp -a "$ESP_MNT/gbos/tweaks" "$TARGET_DIR/tweaks"
+fi
+
+# Copy Bluetooth bridge + Cuttlefish BT AIDL HAL (from external SSD, ~/Downloads, or cwd)
+SUDO_HOME_BT=""
+if [[ -n "${SUDO_USER:-}" ]]; then
+  SUDO_HOME_BT=$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)
+fi
+for btbin in bt_hci_bridge android.hardware.bluetooth-service.cuttlefish; do
+  if [[ -f "$ESP_MNT/gbos/$btbin" ]]; then
+    cp -f "$ESP_MNT/gbos/$btbin" "$TARGET_DIR/$btbin"
+    chmod 0755 "$TARGET_DIR/$btbin"
+    info "Copied $btbin from $ESP_MNT/gbos/$btbin -> $TARGET_DIR/$btbin"
+  elif [[ -n "$SUDO_HOME_BT" && -f "$SUDO_HOME_BT/Downloads/$btbin" ]]; then
+    cp -f "$SUDO_HOME_BT/Downloads/$btbin" "$TARGET_DIR/$btbin"
+    chmod 0755 "$TARGET_DIR/$btbin"
+    info "Copied $btbin from $SUDO_HOME_BT/Downloads/$btbin -> $TARGET_DIR/$btbin"
+  elif [[ -f "$(pwd)/$btbin" ]]; then
+    cp -f "$(pwd)/$btbin" "$TARGET_DIR/$btbin"
+    chmod 0755 "$TARGET_DIR/$btbin"
+    info "Copied $btbin from $(pwd)/$btbin -> $TARGET_DIR/$btbin"
+  else
+    warn "Optional Bluetooth binary '$btbin' not found on external SSD, ~/Downloads, or current directory (Bluetooth will be disabled until copied to $TARGET_DIR/)."
+  fi
+done
 
 if [[ "$UPDATE_BOOT_ONLY" -eq 0 ]]; then
   info "Copying super.img from $SUPER_DEV (~3.6 GiB) ..."
