@@ -274,15 +274,9 @@ fi
 for _gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
   [ -w "$_gov" ] && echo schedutil > "$_gov" 2>/dev/null || true
 done
-for _pcidev in /sys/bus/pci/devices/*; do
-  [ -f "$_pcidev/class" ] && [ -w "$_pcidev/power/control" ] || continue
-  _cls=$(cat "$_pcidev/class" 2>/dev/null || true)
-  case "$_cls" in
-    0x01*|0x0c03*) continue ;;
-  esac
-  echo auto > "$_pcidev/power/control" 2>/dev/null || true
-done
-# Disable wakeup on PCIe4 Wi-Fi root port (0004:00:00.0) & QCC2072 endpoint (0004:01:00.0) so Wi-Fi survives s2idle CX collapse
+# Do NOT set power/control=auto on Glymur PCIe root ports (0004:00:00.0 / 0005:00:00.0) or QCC2072;
+# FixItFoundry's 90-asus-zenbook-a16-power.rules only disables wakeup on PCIe4 Wi-Fi so dw_pcie_suspend_noirq()
+# power-cycles WL_EN cleanly across s2idle CX collapse.
 for _wp in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
   [ -w "$_wp/power/wakeup" ] && echo disabled > "$_wp/power/wakeup" 2>/dev/null || true
 done
