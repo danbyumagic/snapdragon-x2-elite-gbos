@@ -200,7 +200,7 @@ for req in Image glymur-asus-zenbook-a16-ux3607oa.dtb gbos/modules.erofs gbos/ho
 done
 [[ -d "$ESP_MNT/gbos/firmware" ]] || die "Missing $ESP_MNT/gbos/firmware on external SSD."
 
-CMDLINE_COMMON="console=tty0 clk_ignore_unused pd_ignore_unused asus_glymur_ec.fan_profile=2 enforcing=0 gbos_permissive androidboot.hardware=android-desktop androidboot.hardware.platform=android-desktop androidboot.slot_suffix=_a androidboot.verifiedbootstate=orange androidboot.selinux=permissive androidboot.vendor.apex.com.android.hardware.keymint.strongbox.desktop=none androidboot.vendor.apex.com.android.hardware.audio.desktop=none firmware_class.path=/postinstall/gbos/firmware gbos.root=UUID=${FS_UUID} gbos.dir=${REL_DIR}"
+CMDLINE_COMMON="console=tty0 mem_sleep_default=s2idle asus_glymur_ec.fan_profile=2 enforcing=0 gbos_permissive androidboot.hardware=android-desktop androidboot.hardware.platform=android-desktop androidboot.slot_suffix=_a androidboot.verifiedbootstate=orange androidboot.selinux=permissive androidboot.vendor.apex.com.android.hardware.keymint.strongbox.desktop=none androidboot.vendor.apex.com.android.hardware.audio.desktop=none firmware_class.path=/postinstall/gbos/firmware gbos.root=UUID=${FS_UUID} gbos.dir=${REL_DIR}"
 
 echo "================================================================"
 echo " Googlebook OS — Single-Partition Internal NVMe Installer"

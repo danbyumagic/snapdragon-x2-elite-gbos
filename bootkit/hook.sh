@@ -256,13 +256,10 @@ for _led in /sys/class/leds/*kbd_backlight*/brightness; do
   chmod 0666 "$_led" 2>/dev/null || true
 done
 
-# Battery optimizations: s2idle suspend, schedutil CPU governor, safe PCIe runtime PM (skip storage/USB)
+# Battery & s2idle optimizations (ported from FixItFoundry/zenbook-a16-linux 90-asus-zenbook-a16-power.rules)
 echo s2idle > /sys/power/mem_sleep 2>/dev/null || true
-# Prevent opportunistic s2idle suspend from crashing/shutting off on lid-close until s2idle resume is fixed;
-# lid-close still turns off the OLED and locks cleanly while CPUs drop into PSCI deep-idle.
-# Set ALLOW_S2IDLE=1 in /gbos/gbos.cfg to test full s2idle suspend.
 [ -f /postinstall/gbos/gbos.cfg ] && . /postinstall/gbos/gbos.cfg 2>/dev/null || true
-if [ "${ALLOW_S2IDLE:-0}" != 1 ] && [ -w /sys/power/wake_lock ]; then
+if [ "${ALLOW_S2IDLE:-1}" = 0 ] && [ -w /sys/power/wake_lock ]; then
   echo gbos_no_s2idle > /sys/power/wake_lock 2>/dev/null || true
 fi
 for _gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
@@ -275,6 +272,29 @@ for _pcidev in /sys/bus/pci/devices/*; do
     0x01*|0x0c03*) continue ;;
   esac
   echo auto > "$_pcidev/power/control" 2>/dev/null || true
+done
+# Disable wakeup on PCIe4 Wi-Fi root port (0004:00:00.0) & QCC2072 endpoint (0004:01:00.0) so Wi-Fi survives s2idle CX collapse
+for _wp in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
+  [ -w "$_wp/power/wakeup" ] && echo disabled > "$_wp/power/wakeup" 2>/dev/null || true
+done
+# Runtime PM auto + disable wakeup on Qualcomm USB controllers / USB-A PHYs so USB GDSCs collapse in s2idle
+for _ud in /sys/bus/platform/devices/a400000.usb /sys/bus/platform/devices/a600000.usb /sys/bus/platform/devices/a800000.usb; do
+  [ -w "$_ud/power/control" ] && echo auto > "$_ud/power/control" 2>/dev/null || true
+  [ -w "$_ud/power/autosuspend_delay_ms" ] && echo 200 > "$_ud/power/autosuspend_delay_ms" 2>/dev/null || true
+  [ -w "$_ud/power/wakeup" ] && echo disabled > "$_ud/power/wakeup" 2>/dev/null || true
+done
+for _drv in xhci-hcd qcom-qmp-usb-phy; do
+  for _d in /sys/bus/platform/drivers/"$_drv"/*; do
+    [ -w "$_d/power/control" ] && echo auto > "$_d/power/control" 2>/dev/null || true
+  done
+done
+# Autosuspend internal Realtek USB3 SD card reader (0bda:0329) & slow empty-slot polling to 15s
+for _u in /sys/bus/usb/devices/*; do
+  [ -f "$_u/idVendor" ] && [ -f "$_u/idProduct" ] || continue
+  if [ "$(cat "$_u/idVendor" 2>/dev/null)" = "0bda" ] && [ "$(cat "$_u/idProduct" 2>/dev/null)" = "0329" ]; then
+    [ -w "$_u/power/control" ] && echo auto > "$_u/power/control" 2>/dev/null || true
+    [ -w "$_u/power/autosuspend_delay_ms" ] && echo 200 > "$_u/power/autosuspend_delay_ms" 2>/dev/null || true
+  fi
 done
 
 # Wait up to 30s for GLYMUR ALSA sound card (ADSP + qcom_pd_mapper + reset_gpio + SoundWire)
