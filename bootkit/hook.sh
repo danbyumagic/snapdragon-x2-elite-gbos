@@ -73,8 +73,11 @@ if [ "$_have_mods" = 1 ]; then
             asus_glymur_ec qcom_q6v5_pas zram tap vhost_net; do
     modprobe -q "$_m" 2>/dev/null || true
   done
-  # Preload netfilter/iptables modules required by Android netd (Android disables kmod autoload)
-  for _m in nfnetlink_log nfnetlink_queue xt_TCPMSS xt_NFLOG xt_NFQUEUE xt_u32 \
+  # Preload netfilter/iptables + conntrack helper modules required by Android netd & AVF VM tethering (Android disables kmod autoload)
+  for _m in nfnetlink_log nfnetlink_queue nf_conntrack_ftp nf_conntrack_pptp \
+            nf_nat_ftp nf_nat_pptp nf_conntrack_tftp nf_conntrack_sip \
+            nf_conntrack_h323 nf_conntrack_irc nf_conntrack_netbios_ns nf_conntrack_amanda \
+            xt_TCPMSS xt_NFLOG xt_NFQUEUE xt_u32 \
             xt_state xt_conntrack xt_comment xt_length xt_limit xt_mac xt_pkttype \
             xt_policy xt_statistic xt_string xt_time xt_CLASSIFY xt_LOG xt_cgroup \
             xt_multiport xt_addrtype xt_esp xt_iprange xt_dscp xt_DSCP xt_hl xt_HL \
@@ -82,7 +85,7 @@ if [ "$_have_mods" = 1 ]; then
             xt_ecn xt_CHECKSUM; do
     modprobe -q "$_m" 2>/dev/null || true
   done
-  log "hook: preloaded netd netfilter modules (xt_TCPMSS/xt_NFLOG/xt_u32/xt_state/etc.)"
+  log "hook: preloaded netd netfilter + conntrack helper modules (nf_conntrack_ftp/pptp/xt_*)"
   if [ "${AUDIO_ENABLE:-1}" = 1 ]; then
     # Load shared-GPIO proxy, LPASS pinctrl/clocks, SoundWire, macros, WSA amps, SDCA function, and QDSP6 first.
     # Deliberately hold back snd_soc_wcd9378 until 7630000.soundwire finishes qcom_swrm_init() to avoid a 5s probe deadlock.
@@ -246,7 +249,7 @@ mount -o remount,commit=30,noatime /data 2>/dev/null || true
 # Ensure /dev/wlan, AVF virtualization nodes, and keyboard backlight LED stay writable after ueventd runs
 [ -e /dev/wlan ] || /system/bin/mknod -m 0666 /dev/wlan c 1 3 2>/dev/null || true
 chmod 0666 /dev/wlan 2>/dev/null || true
-chmod 0666 /dev/kvm /dev/vhost-vsock /dev/tun 2>/dev/null || true
+chmod 0666 /dev/kvm /dev/vhost-vsock /dev/vhost-net /dev/tun 2>/dev/null || true
 for _led in /sys/class/leds/*kbd_backlight*/brightness; do
   [ -e "$_led" ] || continue
   chown system:system "$_led" 2>/dev/null || true
