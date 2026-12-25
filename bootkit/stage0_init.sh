@@ -79,7 +79,7 @@ for _m in spmi spmi_pmic_arb qcom_spmi_pmic pinctrl_spmi_gpio pinctrl_spmi_mpp \
           clk_spmi_pmic_div qcom_spmi_regulator qcom_usb_vbus_regulator \
           qcom_glink_smem pmic_glink pmic_glink_altmode ucsi_glink typec_displayport \
           qcom_q6v5_pas phy_qcom_eusb2_repeater phy_qcom_m31_eusb2 phy_snps_eusb2 phy_nxp_ptn3222 \
-          phy_qcom_qmp_combo phy_qcom_qmp_usbc phy_qcom_qmp_usb onboard_usb_dev \
+          phy_qcom_qmp_combo phy_qcom_qmp_usbc phy_qcom_qmp_usb phy_qcom_qmp_pcie onboard_usb_dev \
           i2c_hid_of hid_asus asus_glymur_ec zram; do
   if [ -d "/lib/modules/$KREL" ]; then
     modprobe "$_m" 2>/dev/null && log "early modprobe $_m OK" || true
@@ -125,24 +125,72 @@ find_part_dev() {
   return 1
 }
 
-# Wait up to 20s for GBOS_ESP (USB-C NVMe enclosures can take several seconds to enumerate)
+# Helper: resolve a gbos.root= specification (UUID=..., LABEL=..., PARTNAME=..., or /dev/...)
+resolve_root_dev() {
+  _spec="$1"
+  case "$_spec" in
+    /dev/*)
+      [ -b "$_spec" ] && { echo "$_spec"; return 0; }
+      ;;
+    PARTNAME=*)
+      find_part_dev "${_spec#PARTNAME=}" && return 0
+      ;;
+    UUID=*|LABEL=*)
+      _p=$(findfs "$_spec" 2>/dev/null || true)
+      [ -n "$_p" ] && [ -b "$_p" ] && { echo "$_p"; return 0; }
+      ;;
+    *)
+      find_part_dev "$_spec" && return 0
+      ;;
+  esac
+  return 1
+}
+
+GBOS_ROOT=$(arg_val gbos.root || true)
+GBOS_DIR=$(arg_val gbos.dir || true)
+[ -n "$GBOS_DIR" ] || GBOS_DIR="/gbos"
+GBOS_DIR="/${GBOS_DIR#/}"
+GBOS_DIR="${GBOS_DIR%/}"
+[ -n "$GBOS_DIR" ] || GBOS_DIR="/gbos"
+LOOP_MODE=0
 ESP_DEV=""
-i=0
-while [ $i -lt 40 ]; do
-  mdev -s 2>/dev/null || true
-  ESP_DEV=$(find_part_dev GBOS_ESP || true)
-  [ -n "$ESP_DEV" ] && break
-  sleep 0.5
-  i=$((i + 1))
-done
-[ -n "$ESP_DEV" ] || fail "GBOS_ESP partition not found after 20s"
-log "found GBOS_ESP at $ESP_DEV"
 
-mount -t vfat -o rw,utf8,umask=000 "$ESP_DEV" /gbos 2>/dev/null \
-  || mount -t vfat -o rw "$ESP_DEV" /gbos \
-  || fail "failed to mount GBOS_ESP ($ESP_DEV)"
+if [ -n "$GBOS_ROOT" ]; then
+  LOOP_MODE=1
+  log "single-partition loop mode: gbos.root=$GBOS_ROOT gbos.dir=$GBOS_DIR"
+  i=0
+  while [ $i -lt 40 ]; do
+    mdev -s 2>/dev/null || true
+    ESP_DEV=$(resolve_root_dev "$GBOS_ROOT" || true)
+    [ -n "$ESP_DEV" ] && break
+    sleep 0.5
+    i=$((i + 1))
+  done
+  [ -n "$ESP_DEV" ] || fail "gbos.root ($GBOS_ROOT) not found after 20s"
+  log "found gbos.root at $ESP_DEV"
+  mount -t ext4 -o rw,noatime "$ESP_DEV" /gbos 2>/dev/null \
+    || mount -o rw "$ESP_DEV" /gbos \
+    || fail "failed to mount gbos.root ($ESP_DEV)"
+  G="/gbos${GBOS_DIR}"
+else
+  # Wait up to 20s for GBOS_ESP (USB-C NVMe enclosures can take several seconds to enumerate)
+  i=0
+  while [ $i -lt 40 ]; do
+    mdev -s 2>/dev/null || true
+    ESP_DEV=$(find_part_dev GBOS_ESP || true)
+    [ -n "$ESP_DEV" ] && break
+    sleep 0.5
+    i=$((i + 1))
+  done
+  [ -n "$ESP_DEV" ] || fail "GBOS_ESP partition not found after 20s"
+  log "found GBOS_ESP at $ESP_DEV"
 
-G=/gbos/gbos
+  mount -t vfat -o rw,utf8,umask=000 "$ESP_DEV" /gbos 2>/dev/null \
+    || mount -t vfat -o rw "$ESP_DEV" /gbos \
+    || fail "failed to mount GBOS_ESP ($ESP_DEV)"
+  G=/gbos/gbos
+fi
+
 [ -d "$G" ] || mkdir -p "$G"
 [ -f "$G/gbos.cfg" ] && . "$G/gbos.cfg"
 
@@ -183,17 +231,26 @@ fi
 
 [ "$SHELL_AT" = "stage0" ] && shell "SHELL_AT=stage0"
 
-# Locate GBOS_SUPER partition (preferred) or fallback to super.img file on ESP
-SUPER_DEV=$(find_part_dev GBOS_SUPER || true)
+# Locate super image: in LOOP_MODE always use $G/super.img; otherwise prefer GBOS_SUPER partition
 SUPER_SRC=""
-if [ -n "$SUPER_DEV" ]; then
-  SUPER_SRC="$SUPER_DEV"
-  log "using super partition: $SUPER_DEV"
-elif [ -f "$G/super.img" ]; then
-  SUPER_SRC="$G/super.img"
-  log "using super image file: $SUPER_SRC"
+if [ "$LOOP_MODE" = 1 ]; then
+  if [ -f "$G/super.img" ]; then
+    SUPER_SRC="$G/super.img"
+    log "using loop super image: $SUPER_SRC"
+  else
+    fail "missing $G/super.img in single-partition loop mode"
+  fi
 else
-  fail "neither GBOS_SUPER partition nor $G/super.img found"
+  SUPER_DEV=$(find_part_dev GBOS_SUPER || true)
+  if [ -n "$SUPER_DEV" ]; then
+    SUPER_SRC="$SUPER_DEV"
+    log "using super partition: $SUPER_DEV"
+  elif [ -f "$G/super.img" ]; then
+    SUPER_SRC="$G/super.img"
+    log "using super image file: $SUPER_SRC"
+  else
+    fail "neither GBOS_SUPER partition nor $G/super.img found"
+  fi
 fi
 
 LAYOUT="$G/super.layout"
@@ -253,9 +310,22 @@ if [ -f "$G/hook.sh" ]; then
   . "$G/hook.sh"
 fi
 
-# Mount persistent /metadata and /data ext4 partitions (fallback to tmpfs)
-META_DEV=$(find_part_dev GBOS_META || true)
-DATA_DEV=$(find_part_dev GBOS_DATA || true)
+# Mount persistent /metadata and /data ext4 partitions or loop images (fallback to tmpfs)
+META_DEV=""
+DATA_DEV=""
+if [ "$LOOP_MODE" = 1 ]; then
+  if [ -f "$G/metadata.img" ] && losetup /dev/loop8 "$G/metadata.img"; then
+    META_DEV=/dev/loop8
+    log "metadata: attached loop image $G/metadata.img -> $META_DEV"
+  fi
+  if [ -f "$G/userdata.img" ] && losetup /dev/loop9 "$G/userdata.img"; then
+    DATA_DEV=/dev/loop9
+    log "data: attached loop image $G/userdata.img -> $DATA_DEV"
+  fi
+else
+  META_DEV=$(find_part_dev GBOS_META || true)
+  DATA_DEV=$(find_part_dev GBOS_DATA || true)
+fi
 
 if [ -n "$META_DEV" ]; then
   mkdir -p /new/metadata
@@ -268,17 +338,17 @@ if [ -n "$META_DEV" ]; then
 else
   mkdir -p /new/metadata
   mount -t tmpfs tmpfs /new/metadata
-  log "metadata: tmpfs (GBOS_META not found)"
+  log "metadata: tmpfs (no metadata source)"
 fi
 
 if [ -n "$DATA_DEV" ]; then
-  # Auto-expand GBOS_DATA (p4) to fill unallocated space on the external boot SSD (never touches other disks)
+  # Auto-expand GBOS_DATA (p4) to fill unallocated space on the external boot SSD (never in LOOP_MODE)
   _esp_bn=${ESP_DEV##*/}
   _data_bn=${DATA_DEV##*/}
   _esp_disk=$(basename "$(readlink -f "/sys/class/block/$_esp_bn/.." 2>/dev/null)" 2>/dev/null || true)
   _data_disk=$(basename "$(readlink -f "/sys/class/block/$_data_bn/.." 2>/dev/null)" 2>/dev/null || true)
   _data_pno=$(cat "/sys/class/block/$_data_bn/partition" 2>/dev/null || true)
-  if [ -n "$_esp_disk" ] && [ "$_esp_disk" = "$_data_disk" ] && [ "$_data_pno" = "4" ] \
+  if [ "$LOOP_MODE" != 1 ] && [ -n "$_esp_disk" ] && [ "$_esp_disk" = "$_data_disk" ] && [ "$_data_pno" = "4" ] \
      && grep -qx "PARTNAME=GBOS_DATA" "/sys/class/block/$_data_bn/uevent" 2>/dev/null \
      && [ -x /bin/partresize ] && [ -x /new/system/bin/sgdisk ] \
      && [ -x /new/system/bin/e2fsck ] && [ -x /new/system/bin/resize2fs ] \
@@ -332,7 +402,9 @@ if [ -n "$DATA_DEV" ]; then
   fi
 
   mkdir -p /new/data
-  if mount -t ext4 -o noatime,nosuid,nodev "$DATA_DEV" /new/data; then
+  _data_opts="noatime,nosuid,nodev"
+  [ "$LOOP_MODE" = 1 ] && _data_opts="noatime,nosuid,nodev,discard"
+  if mount -t ext4 -o "$_data_opts" "$DATA_DEV" /new/data 2>/dev/null || mount -t ext4 -o noatime,nosuid,nodev "$DATA_DEV" /new/data; then
     log "data: ext4 $DATA_DEV ($(df -h /new/data 2>/dev/null | awk 'NR==2{print $4}') free)"
     if [ ! -e /new/data/.gbos_init ]; then
       chown 1000:1000 /new/data 2>/dev/null || true
@@ -394,11 +466,21 @@ mknod -m 666 /dev/null c 1 3 2>/dev/null || true
 dmesg > "$L/stage0-dmesg.txt" 2>/dev/null || true
 sync
 
-# Keep GBOS_ESP mounted inside Android at /postinstall so late firmware and logs remain reachable
+# Keep GBOS dir mounted inside Android at /postinstall/gbos so late firmware and logs remain reachable.
+# In LOOP_MODE, bind-mount ONLY $G (not the whole host root partition) onto a tiny tmpfs at /new/postinstall.
 if [ -d /new/postinstall ]; then
-  if mount --move /gbos /new/postinstall 2>/dev/null || mount --bind /gbos /new/postinstall 2>/dev/null; then
-    [ -w "$FWP" ] && echo -n /postinstall/gbos/firmware > "$FWP"
-    LOG_FILE="/new/postinstall/gbos/logs/boot-$N/stage0.log"
+  if [ "$LOOP_MODE" = 1 ]; then
+    if mount -t tmpfs -o mode=0755,size=1M tmpfs /new/postinstall 2>/dev/null \
+       && mkdir -p /new/postinstall/gbos \
+       && mount --bind "$G" /new/postinstall/gbos 2>/dev/null; then
+      [ -w "$FWP" ] && echo -n /postinstall/gbos/firmware > "$FWP"
+      LOG_FILE="/new/postinstall/gbos/logs/boot-$N/stage0.log"
+    fi
+  else
+    if mount --move /gbos /new/postinstall 2>/dev/null || mount --bind /gbos /new/postinstall 2>/dev/null; then
+      [ -w "$FWP" ] && echo -n /postinstall/gbos/firmware > "$FWP"
+      LOG_FILE="/new/postinstall/gbos/logs/boot-$N/stage0.log"
+    fi
   fi
 fi
 
