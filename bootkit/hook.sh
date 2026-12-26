@@ -214,6 +214,8 @@ fi
 # Neutralize missing/noisy system/system_ext/vendor init scripts if present
 : > /tmp/empty.rc
 for _rc in \
+  /new/system/etc/init/check_tpm_clear.rc \
+  /new/system/etc/init/gscutil.rc \
   /new/system/etc/init/perfetto.rc \
   /new/system/etc/init/timberslide.rc \
   /new/system/etc/init/udsattestation.rc \
