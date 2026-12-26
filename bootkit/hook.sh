@@ -271,6 +271,9 @@ echo s2idle > /sys/power/mem_sleep 2>/dev/null || true
 if [ "${ALLOW_S2IDLE:-1}" = 0 ] && [ -w /sys/power/wake_lock ]; then
   echo gbos_no_s2idle > /sys/power/wake_lock 2>/dev/null || true
 fi
+if [ -n "${PM_TEST:-}" ] && [ -w /sys/power/pm_test ]; then
+  echo "$PM_TEST" > /sys/power/pm_test 2>/dev/null || true
+fi
 for _gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
   [ -w "$_gov" ] && echo schedutil > "$_gov" 2>/dev/null || true
 done
