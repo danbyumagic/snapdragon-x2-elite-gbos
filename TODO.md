@@ -1,6 +1,6 @@
 # TODO & Known Issues
 
-Tracked polish items and open engineering tasks for **Googlebook OS on ASUS Zenbook A16 (`UX3607OA`)**.
+Tracked polish items and open engineering tasks for **Googlebook OS on Snapdragon X2 Elite (`glymur`)** (tested on ASUS Zenbook A16 `UX3607OA`).
 
 ## Sleep & Power Management (`s2idle`)
 - [ ] **Side LED blinking during `s2idle`:** Real `s2idle` sleep and lid-open wake (~0.57 s to lockscreen) work cleanly with `unsynced_count=0`, but the ASUS EC side power LED continues blinking while asleep (even with Wi-Fi and Bluetooth toggled off in Android).

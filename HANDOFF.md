@@ -1,11 +1,11 @@
-# Zenbook A16 Googlebook OS Port — AI Handoff Summary
+# Snapdragon X2 Elite (`glymur`) Googlebook OS Port — Technical Handoff Summary
 
 *Last updated: December 26, 2026*
 
 ## 1. Project Overview
-- **Goal:** Bare-metal port of **Googlebook OS** (Android 17, `Dell/mica`, build `17068098_CL3B.260622.301.R2`) to an **ASUS Zenbook A16 (`UX3607OA`)** powered by **Qualcomm Snapdragon X2 Elite (`glymur`)**, running Linux **`7.3.10-dirty`** (with UTS `osrelease` switched to `6.18.10-android17-a16gbos1+` right before `switch_root` for Android 17 `netbpfload` compatibility).
+- **Goal:** Bare-metal port of **Googlebook OS** (Android 17, `Dell/mica`, build `17068098_CL3B.260622.301.R2`) for **Qualcomm Snapdragon X2 Elite (`glymur`)** laptops (developed & verified on an **ASUS Zenbook A16 `UX3607OA`**), running Linux **`7.3.10-dirty`** (with UTS `osrelease` switched to `6.18.10-android17-a16gbos1+` right before `switch_root` for Android 17 `netbpfload` compatibility).
 - **Current Deployment:** Installed on the **internal NVMe** inside a single `/gbos/` directory on the user's existing Ubuntu ext4 partition (sparse `userdata.img`, zero repartitioning, booted via a standalone GRUB drop-in at `/etc/grub.d/42_googlebook_os`), while keeping Windows and Ubuntu untouched. Also supports booting from an external USB-C SSD (`GBOS_ESP` / `GBOS_SUPER` / `GBOS_META` / `GBOS_DATA`).
-- **GitHub Repository:** `https://github.com/danbyumagic/zenbook-a16-gbos` (`main` branch).
+- **GitHub Repository:** `https://github.com/danbyumagic/snapdragon-x2-elite-gbos` (`main` branch).
 
 ---
 

@@ -1,6 +1,6 @@
-# Googlebook OS on ASUS Zenbook A16 (`UX3607OA`)
+# Googlebook OS on Snapdragon X2 Elite (`glymur`)
 
-Bare-metal port of **Googlebook OS (Android 17 Desktop, `mica`)** to the **ASUS Zenbook A16 (`UX3607OA`, Snapdragon X2 Elite / `glymur`)**, running a patched **Linux `7.3.10`** kernel (based on [`FixItFoundry/zenbook-a16-linux`](https://github.com/FixItFoundry/zenbook-a16-linux)) instead of backporting Snapdragon X2 hardware support to Android's stock `6.18` kernel.
+Bare-metal port of **Googlebook OS (Android 17 Desktop, `mica`)** for **Qualcomm Snapdragon X2 Elite (`glymur`)** laptops — developed and verified on the **ASUS Zenbook A16 (`UX3607OA`)** — running a patched **Linux `7.3.10`** kernel (based on [`FixItFoundry/zenbook-a16-linux`](https://github.com/FixItFoundry/zenbook-a16-linux)) instead of backporting Snapdragon X2 hardware support to Android's stock `6.18` kernel.
 
 Supports both **external USB-C SSD** booting and a **single-partition internal NVMe install** (loop-mounted images inside `/gbos/` on an existing Linux partition, booted via GRUB without repartitioning or touching Windows).
 
