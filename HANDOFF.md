@@ -1,12 +1,11 @@
 # Zenbook A16 Googlebook OS Port — AI Handoff Summary
 
-*Last updated: December 24, 2026*
+*Last updated: December 26, 2026*
 
 ## 1. Project Overview
 - **Goal:** Bare-metal port of **Googlebook OS** (Android 17, `Dell/mica`, build `17068098_CL3B.260622.301.R2`) to an **ASUS Zenbook A16 (`UX3607OA`)** powered by **Qualcomm Snapdragon X2 Elite (`glymur`)**, running Linux **`7.3.10-dirty`** (with UTS `osrelease` switched to `6.18.10-android17-a16gbos1+` right before `switch_root` for Android 17 `netbpfload` compatibility).
 - **Current Deployment:** Installed on the **internal NVMe** inside a single `/gbos/` directory on the user's existing Ubuntu ext4 partition (sparse `userdata.img`, zero repartitioning, booted via a standalone GRUB drop-in at `/etc/grub.d/42_googlebook_os`), while keeping Windows and Ubuntu untouched. Also supports booting from an external USB-C SSD (`GBOS_ESP` / `GBOS_SUPER` / `GBOS_META` / `GBOS_DATA`).
-- **GitHub Repository (private):** `https://github.com/danbyumagic/zenbook-a16-gbos` (`main` branch, commit `c641c11` before adding this `HANDOFF.md`).
-- **Google Drive Folder (`Zenbook A16 Googlebook OS`):** `https://drive.google.com/drive/folders/1gVgO_emagrQuJ4DARr0EPDi32HMV5xIy`
+- **GitHub Repository:** `https://github.com/danbyumagic/zenbook-a16-gbos` (`main` branch).
 
 ---
 
@@ -20,7 +19,7 @@
 - **Bluetooth:** `hci0` (`btqca` / `hci_uart`) bridged via custom `bt_hci_bridge` (`HCI_CHANNEL_USER` → `/dev/gbos_bt` PTY) to Cuttlefish Bluetooth AIDL HAL (`android.hardware.bluetooth-service.cuttlefish`).
 - **Battery & Charging:** `qcom-battmgr-bat` + `ucsi_glink`, crash-free on both battery and USB-C PD charging.
 - **Input & EC:** Keyboard, touchpad, touchscreen, stylus, keyboard backlight (`asus::kbd_backlight`), and magnetic Hall lid sensor (`gpio-keys` / `SW_LID`).
-- **Sleep & Wake:** Lid-close `s2idle` suspend and resume verified working (`schedutil` governor + PSCI OSI CPU deep-idle + safe PCIe runtime PM).
+- **Sleep & Wake (`s2idle`):** Real `s2idle` sleep and ~0.57 s lid-open wake to lockscreen verified working (`unsynced_count=0` via 2-pass modalias coldplug in `bootkit/hook.sh`, `schedutil` governor, FixItFoundry Wi-Fi/USB wakeup rules). Remaining polish: ASUS EC side LED keeps blinking during sleep — tracked in `TODO.md`.
 - **Linux Terminal & Antigravity:** KVM VHE (`/dev/kvm`, `/dev/vhost-vsock`, `/dev/vhost-net`, `/dev/tun`) + Debian Linux VM (`crosvm` / AVF) + VM tethering (`avf_tap_2048`) + Antigravity Android app connecting over SSH (`127.0.0.1:2222`).
 - **Storage & Memory:** Sparse ext4 `userdata.img` (mounted with `discard`), 24 GB LZ4 `zram`.
 
