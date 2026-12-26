@@ -232,6 +232,18 @@ for _rc in \
 done
 log "hook: s2idle power rules active (v2)"
 
+# Optional runtime Mesa EGL / Turnip Vulkan library overrides (multi-plane YUV mapper5 fix without rebuilding super.img)
+if [ -f "$G/libEGL_mesa.so" ] && [ -f /new/vendor/lib64/egl/libEGL_mesa.so ]; then
+  cp -f "$G/libEGL_mesa.so" /tmp/libEGL_mesa.so && chmod 0644 /tmp/libEGL_mesa.so && \
+    mount --bind /tmp/libEGL_mesa.so /new/vendor/lib64/egl/libEGL_mesa.so 2>/dev/null && \
+    log "hook: overlaid /vendor/lib64/egl/libEGL_mesa.so (multi-plane YUV mapper5)" || true
+fi
+if [ -f "$G/vulkan.freedreno.so" ] && [ -f /new/vendor/lib64/hw/vulkan.freedreno.so ]; then
+  cp -f "$G/vulkan.freedreno.so" /tmp/vulkan.freedreno.so && chmod 0644 /tmp/vulkan.freedreno.so && \
+    mount --bind /tmp/vulkan.freedreno.so /new/vendor/lib64/hw/vulkan.freedreno.so 2>/dev/null && \
+    log "hook: overlaid /vendor/lib64/hw/vulkan.freedreno.so (multi-plane YUV mapper5)" || true
+fi
+
 # Provide a persistent 1 MiB /dev/block/by-name/misc block device for android.hardware.boot-service (IBootControl)
 _misc_img="$G/misc.img"
 if [ ! -f "$_misc_img" ]; then
