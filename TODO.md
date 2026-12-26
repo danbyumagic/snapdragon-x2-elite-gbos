@@ -15,7 +15,7 @@ Tracked polish items and open engineering tasks for **Googlebook OS on Snapdrago
 - [ ] **3.5 mm headphone jack (`WCD9378` SDCA):** Verify automatic speaker ↔ headphone switching and microphone capture.
 
 ## Android Integration & Polish
-- [ ] **Chrome on `github.com` crashing SystemUI / returning to lockscreen:** Investigate logcat/GPU/RenderEngine crash triggered when visiting `github.com`.
+- [x] **Chrome on `github.com` crashing SystemUI / returning to lockscreen:** Fixed by adding multi-plane (1–4) YUV (`NV12`/`YV12`) support to Mesa's `u_gralloc_vm_mapper5.cpp` and overlaying patched `libEGL_mesa.so` + `vulkan.freedreno.so` in `bootkit/hook.sh`.
 - [ ] **Phone Streaming / Taskbar cleanup:** Stock Phone Streaming expects a Chromebook/Googlebook GSC/Nearby flow; investigate hiding or disabling the taskbar Phone button (or optional root/overlay toggle).
 - [ ] **SELinux `unlabeled` xattrs on `vendor_a`:** Preserve SELinux file contexts in `scripts/build_vendor_a16.py` so `vendor_a` doesn't generate `unlabeled` AVC audit spam in permissive mode.
 - [ ] **Turnip Vulkan desktop mode (`VULKAN_DESKTOP=1`):** Validate stability of Turnip Vulkan HWUI/RenderEngine vs. the current Freedreno GLES default.

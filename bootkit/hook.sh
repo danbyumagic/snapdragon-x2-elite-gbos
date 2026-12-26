@@ -302,11 +302,11 @@ done
 for _wp in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
   [ -w "$_wp/power/wakeup" ] && echo disabled > "$_wp/power/wakeup" 2>/dev/null || true
 done
-# Runtime PM auto + disable wakeup on Qualcomm USB controllers / USB-A PHYs so USB GDSCs collapse in s2idle
+# Runtime PM auto on Qualcomm USB controllers / USB-A PHYs (matches FixItFoundry 90-asus-zenbook-a16-power.rules;
+# do NOT force wakeup=disabled here so dwc3_suspend_common() does not call dwc3_core_exit() on an active USB-C device during s2idle)
 for _ud in /sys/bus/platform/devices/a400000.usb /sys/bus/platform/devices/a600000.usb /sys/bus/platform/devices/a800000.usb; do
   [ -w "$_ud/power/control" ] && echo auto > "$_ud/power/control" 2>/dev/null || true
   [ -w "$_ud/power/autosuspend_delay_ms" ] && echo 200 > "$_ud/power/autosuspend_delay_ms" 2>/dev/null || true
-  [ -w "$_ud/power/wakeup" ] && echo disabled > "$_ud/power/wakeup" 2>/dev/null || true
 done
 for _drv in xhci-hcd qcom-qmp-usb-phy; do
   for _d in /sys/bus/platform/drivers/"$_drv"/*; do
