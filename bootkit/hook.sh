@@ -67,11 +67,18 @@ if [ "$_have_mods" = 1 ]; then
     case "$_ma" in *sdw:*0217*0110*) continue ;; esac
     modprobe -q "$_ma" 2>/dev/null || true
   done
-  # Explicitly probe key A16 drivers: QRTR/PDR (audio+battery), Wi-Fi, battery/USB-PD, HID/EC, AVF net
+  # Explicitly probe key A16 drivers: QRTR/PDR (audio+battery), Wi-Fi, battery/USB-PD, HID/EC, AVF net,
+  # plus child MFD/I2C/GLINK sync_state consumers (qcom_pm8008_regulator, camera sensors, SOCCP RTC, SPMI ADC)
   for _m in msm qrtr qrtr_mhi qrtr_smd apr qcom_pd_mapper qcom_battmgr ps883x snd_ctl_led \
             gpio_shared_proxy reset_gpio reset_qcom_pdc ath12k_wifi7 ath12k btqca hci_uart hid_asus i2c_hid_of \
-            asus_glymur_ec qcom_q6v5_pas zram tap vhost_net; do
+            asus_glymur_ec qcom_q6v5_pas qcom_pm8008_regulator ov02c10 hm1092 rtc_qcom_glink \
+            qcom_spmi_adc5 qcom_spmi_adc_tm5 zram tap vhost_net; do
     modprobe -q "$_m" 2>/dev/null || true
+  done
+  # 2nd modalias coldplug pass for child devices created by Pass 1 (MFD regulators, I2C sensors, GLINK/RPMSG)
+  for _ma in $(find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u); do
+    case "$_ma" in *sdw:*0217*0110*) continue ;; esac
+    modprobe -q "$_ma" 2>/dev/null || true
   done
   # Preload netfilter/iptables + conntrack helper modules required by Android netd & AVF VM tethering (Android disables kmod autoload)
   for _m in nfnetlink_log nfnetlink_queue nf_conntrack_ftp nf_conntrack_pptp \
@@ -374,8 +381,13 @@ if [ -n "$AL" ] && [ -d "$AL" ]; then
     echo "=== KVM / VSOCK / POWER ==="
     ls -la /dev/kvm /dev/vhost-vsock /dev/tun 2>&1
     echo "mem_sleep: $(cat /sys/power/mem_sleep 2>&1)"
+    echo "pm_test: $(cat /sys/power/pm_test 2>&1)"
     echo "wake_lock: $(cat /sys/power/wake_lock 2>&1)"
     echo "wakeup_count: $(cat /sys/power/wakeup_count 2>&1)"
+    echo "=== UNSYNCED STATE_SYNCED ==="
+    for _ss in $(find /sys/devices -name state_synced 2>/dev/null); do
+      [ "$(cat "$_ss" 2>/dev/null)" = "0" ] && echo "  UNSYNCED: ${_ss%/state_synced}"
+    done
     for _p in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0 \
               /sys/bus/platform/devices/a400000.usb /sys/bus/platform/devices/a600000.usb /sys/bus/platform/devices/a800000.usb \
               /sys/bus/platform/devices/6c80000.soundwire /sys/bus/platform/devices/6ca0000.soundwire; do
