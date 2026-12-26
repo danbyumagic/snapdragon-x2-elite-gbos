@@ -222,6 +222,7 @@ for _rc in \
   /new/system/etc/init/pinweaver_storaged.rc \
   /new/system_ext/etc/init/apgetty.rc \
   /new/vendor/etc/init/a16-diag.rc \
+  /new/vendor/etc/init/android.hardware.sensors-service-multihal.rc \
   /new/vendor/etc/init/hw/init.qti.ufs.rc \
   /new/vendor/etc/init/hal_desktop_charge_control_default.rc \
   /new/vendor/etc/init/suspend_notification_service.rc \
@@ -232,6 +233,13 @@ for _rc in \
   /new/vendor/etc/init/vendor.sensors.sscrpcd.rc; do
   [ -f "$_rc" ] && mount --bind /tmp/empty.rc "$_rc" 2>/dev/null && log "hook: masked $_rc" || true
 done
+# Mask absent Sensors multihal VINTF fragment so SensorService does not stall system_server for 25s waiting for ISensors/default
+if [ -f /new/vendor/etc/vintf/manifest/android.hardware.sensors-multihal.xml ]; then
+  printf '<manifest version="9.0" type="device">\n</manifest>\n' > /tmp/empty_vintf.xml
+  chmod 0644 /tmp/empty_vintf.xml
+  mount --bind /tmp/empty_vintf.xml /new/vendor/etc/vintf/manifest/android.hardware.sensors-multihal.xml 2>/dev/null && \
+    log "hook: masked /new/vendor/etc/vintf/manifest/android.hardware.sensors-multihal.xml" || true
+fi
 log "hook: s2idle power rules active (v2)"
 
 # Optional runtime Mesa EGL / Turnip Vulkan library overrides (multi-plane YUV mapper5 fix without rebuilding super.img)
