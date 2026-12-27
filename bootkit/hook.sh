@@ -306,14 +306,18 @@ fi
 for _gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
   [ -w "$_gov" ] && echo schedutil > "$_gov" 2>/dev/null || true
 done
-# Disable wakeup on all PCIe root ports (0004:00:00.0 Wi-Fi, 0005:00:00.0 NVMe) and QCC2072
-# (matching Ubuntu zenbook-a16-wifi & FixItFoundry 90-asus-zenbook-a16-power.rules so GPIO 148
-# does not bounce s2idle awake when QCC2072 is unbound across suspend).
-for _wp in /sys/bus/pci/devices/????:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
+# Stop the 500 Hz x 3 SCMI mailbox polling storm on CPUCP DDR/LLCC devfreq devices
+# (matches FixItFoundry 90-asus-zenbook-a16-power.rules; hardware DVFS runs autonomously on CPUCP).
+for _df in /sys/class/devfreq/ddr /sys/class/devfreq/ddr-qos /sys/class/devfreq/llcc; do
+  [ -w "$_df/polling_interval" ] && echo 0 > "$_df/polling_interval" 2>/dev/null || true
+done
+# Disable wakeup on PCIe4 Wi-Fi root port (0004:00:00.0) and QCC2072 endpoint (0004:01:00.0)
+# (matches FixItFoundry 90-asus-zenbook-a16-power.rules so dw_pcie_suspend_noirq power-cycles WL_EN).
+for _wp in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
   [ -w "$_wp/power/wakeup" ] && echo disabled > "$_wp/power/wakeup" 2>/dev/null || true
 done
 # Runtime PM auto on Qualcomm USB controllers / USB-A PHYs (matches FixItFoundry 90-asus-zenbook-a16-power.rules;
-# do NOT force wakeup=disabled here so dwc3_suspend_common() does not call dwc3_core_exit() on an active USB-C device during s2idle)
+# do NOT force wakeup=disabled at boot so dwc3_suspend_common() does not call dwc3_core_exit() while awake)
 for _ud in /sys/bus/platform/devices/a400000.usb /sys/bus/platform/devices/a600000.usb /sys/bus/platform/devices/a800000.usb; do
   [ -w "$_ud/power/control" ] && echo auto > "$_ud/power/control" 2>/dev/null || true
   [ -w "$_ud/power/autosuspend_delay_ms" ] && echo 200 > "$_ud/power/autosuspend_delay_ms" 2>/dev/null || true
@@ -406,15 +410,23 @@ if [ -n "$AL" ] && [ -d "$AL" ]; then
     echo "pm_test: $(cat /sys/power/pm_test 2>&1)"
     echo "wake_lock: $(cat /sys/power/wake_lock 2>&1)"
     echo "wakeup_count: $(cat /sys/power/wakeup_count 2>&1)"
+    echo "=== REMOTEPROCS ==="
+    for _r in /sys/class/remoteproc/remoteproc*; do
+      [ -r "$_r/name" ] && echo "  $(basename "$_r"): $(cat "$_r/name" 2>/dev/null)=$(cat "$_r/state" 2>/dev/null)"
+    done
     echo "=== UNSYNCED STATE_SYNCED ==="
     for _ss in $(find /sys/devices -name state_synced 2>/dev/null); do
       [ "$(cat "$_ss" 2>/dev/null)" = "0" ] && echo "  UNSYNCED: ${_ss%/state_synced}"
     done
     for _p in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0 \
+              /sys/bus/pci/devices/0005:00:00.0 /sys/bus/pci/devices/0005:01:00.0 \
               /sys/bus/platform/devices/a400000.usb /sys/bus/platform/devices/a600000.usb /sys/bus/platform/devices/a800000.usb \
-              /sys/bus/platform/devices/6c80000.soundwire /sys/bus/platform/devices/6ca0000.soundwire; do
+              /sys/bus/platform/devices/6c80000.soundwire /sys/bus/platform/devices/6ca0000.soundwire /sys/bus/platform/devices/7630000.soundwire; do
       [ -d "$_p" ] || continue
       echo "  $(basename "$_p"): ctrl=$(cat "$_p/power/control" 2>/dev/null) status=$(cat "$_p/power/runtime_status" 2>/dev/null) wakeup=$(cat "$_p/power/wakeup" 2>/dev/null)"
+    done
+    for _df in /sys/class/devfreq/ddr /sys/class/devfreq/ddr-qos /sys/class/devfreq/llcc; do
+      [ -r "$_df/polling_interval" ] && echo "  devfreq $(basename "$_df"): polling_interval=$(cat "$_df/polling_interval" 2>/dev/null)"
     done
     echo "policy0 avail: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors 2>&1)"
     echo "policy0 governor: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>&1)"
@@ -703,26 +715,24 @@ if [ "${DEBUG_LOGS:-1}" = "1" ] && [ -n "${L:-}" ] && [ -d "$L" ]; then
   log "hook: wrote $L/hwdetect.txt"
 fi
 
-# Optional runtime suspend diagnostic hooks (set in /gbos/gbos.cfg; off by default)
-if [ -n "${GBOS_PM_SKIP_DEV:-}" ] && [ -w /sys/module/kernel/parameters/gbos_pm_skip_dev ]; then
-  echo "$GBOS_PM_SKIP_DEV" > /sys/module/kernel/parameters/gbos_pm_skip_dev 2>/dev/null || true
-  log "hook: set gbos_pm_skip_dev=$GBOS_PM_SKIP_DEV"
-fi
+# Optional stage0 s2idle self-test (set STAGE0_PM_TRACE=1 in /gbos/gbos.cfg; off by default)
 if [ "${STAGE0_PM_TRACE:-0}" = "1" ]; then
-  log "hook: STAGE0_PM_TRACE=1 -> running live-screen s2idle trace (pm_test=${STAGE0_PM_TEST:-platform})"
-  for _wp in /sys/bus/pci/devices/????:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
+  log "hook: STAGE0_PM_TRACE=1 -> running stage0 s2idle test (pm_test=${STAGE0_PM_TEST:-platform})"
+  for _df in /sys/class/devfreq/ddr /sys/class/devfreq/ddr-qos /sys/class/devfreq/llcc; do
+    [ -w "$_df/polling_interval" ] && echo 0 > "$_df/polling_interval" 2>/dev/null || true
+  done
+  for _wp in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
     [ -w "$_wp/power/wakeup" ] && echo disabled > "$_wp/power/wakeup" 2>/dev/null || true
   done
+  for _ud in /sys/bus/platform/devices/a400000.usb /sys/bus/platform/devices/a600000.usb /sys/bus/platform/devices/a800000.usb; do
+    [ -w "$_ud/power/control" ] && echo auto > "$_ud/power/control" 2>/dev/null || true
+    [ -w "$_ud/power/autosuspend_delay_ms" ] && echo 200 > "$_ud/power/autosuspend_delay_ms" 2>/dev/null || true
+  done
   echo s2idle > /sys/power/mem_sleep 2>/dev/null || true
-  echo 0 > /sys/power/pm_async 2>/dev/null || true
-  echo N > /sys/module/printk/parameters/console_suspend 2>/dev/null || true
-  echo 8 > /proc/sys/kernel/printk 2>/dev/null || true
-  echo 1 > /sys/module/kernel/parameters/gbos_pm_trace 2>/dev/null || true
   echo "${STAGE0_PM_TEST:-platform}" > /sys/power/pm_test 2>/dev/null || true
   sync
   sleep 2
   echo mem > /sys/power/state 2>&1 || true
-  echo 0 > /sys/module/kernel/parameters/gbos_pm_trace 2>/dev/null || true
   echo none > /sys/power/pm_test 2>/dev/null || true
   log "hook: STAGE0_PM_TRACE survived! Continuing normal boot..."
 fi

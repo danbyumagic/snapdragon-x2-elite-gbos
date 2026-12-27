@@ -73,8 +73,10 @@ want_substrs = [
     'phy-qcom-eusb2-repeater', 'phy-snps-eusb2', 'phy-nxp-ptn3222', 'phy-qcom-m31-eusb2',
     'phy-qcom-qmp', 'phy-qcom-edp', 'onboard_usb_dev', 'typec_displayport',
     'dwc3', 'xhci', 'uas.ko', 'usb-storage.ko',
-    # GLINK / UCSI / remoteproc
+    # GLINK / UCSI / remoteproc / FixItFoundry pre-root DSP policy (wsa884x + pd_mapper + q6v5_pas)
     'qcom_glink', 'pmic_glink', 'ucsi_glink', 'qcom_q6v5',
+    'qcom_pd_mapper', 'qrtr.ko', 'qrtr-smd', 'snd-soc-wsa884x',
+    'gpio-shared-proxy', 'reset-gpio', 'reset-qcom-pdc',
     # Display / GPU / Glymur clocks / Samsung OLED panel
     'dispcc-glymur', 'gpucc-glymur', 'panel-samsung-atna33xc20', 'panel-edp',
     'simpledrm', 'msm.ko', 'backlight.ko',
@@ -106,8 +108,18 @@ print(f'Copied {copied} early kernel modules into initramfs (with deps).')
 PY
 fi
 
-# Include minimal GPU firmware in initramfs so msm probe never misses SQE/GMU if loaded early
-for fw in qcom/gen80100_sqe.fw qcom/gen80100_gmu.bin; do
+# Include minimal GPU + ADSP/CDSP firmware in initramfs so pre-root DSP startup
+# (matching FixItFoundry dsp-policy.sh) and early msm probe succeed before root mount.
+for fw in \
+  qcom/gen80100_sqe.fw \
+  qcom/gen80100_gmu.bin \
+  qcom/glymur/ASUSTeK/UX3607OA/qcadsp8480.mbn \
+  qcom/glymur/ASUSTeK/UX3607OA/adsp_dtbs.elf \
+  qcom/glymur/ASUSTeK/UX3607OA/qccdsp8480.mbn \
+  qcom/glymur/ASUSTeK/UX3607OA/cdsp_dtbs.elf \
+  qcom/glymur/ASUSTeK/UX3607OA/adspr.jsn \
+  qcom/glymur/ASUSTeK/UX3607OA/adsps.jsn \
+  qcom/glymur/ASUSTeK/UX3607OA/adspua.jsn; do
   if [[ -f "$FW_ROOT/$fw" ]]; then
     install -Dm644 "$FW_ROOT/$fw" "$STAGE/lib/firmware/$fw"
   fi

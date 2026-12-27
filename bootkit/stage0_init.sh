@@ -72,27 +72,71 @@ FWP=/sys/module/firmware_class/parameters/path
 # Populate /dev nodes
 mdev -s 2>/dev/null || true
 
-# Load early A16 SPMI/PMIC/USB/PHY/HID modules BEFORE scanning for GBOS_ESP on USB-C/USB-A.
-# Deliberately defer msm/display until after GBOS_ESP is mounted so UEFI console & logs stay intact.
+# Load early A16 SPMI/PMIC/USB/PHY/HID modules BEFORE DSP startup and BEFORE scanning for root.
+# Deliberately defer msm/display and qcom_q6v5_pas until the ordered steps below.
 KREL=$(uname -r)
 for _m in spmi spmi_pmic_arb qcom_spmi_pmic pinctrl_spmi_gpio pinctrl_spmi_mpp \
           clk_spmi_pmic_div qcom_spmi_regulator qcom_usb_vbus_regulator \
           qcom_glink_smem pmic_glink pmic_glink_altmode ucsi_glink typec_displayport \
-          qcom_q6v5_pas phy_qcom_eusb2_repeater phy_qcom_m31_eusb2 phy_snps_eusb2 phy_nxp_ptn3222 \
+          phy_qcom_eusb2_repeater phy_qcom_m31_eusb2 phy_snps_eusb2 phy_nxp_ptn3222 \
           phy_qcom_qmp_combo phy_qcom_qmp_usbc phy_qcom_qmp_usb phy_qcom_qmp_pcie onboard_usb_dev \
           i2c_hid_of hid_asus asus_glymur_ec zram; do
   if [ -d "/lib/modules/$KREL" ]; then
     modprobe "$_m" 2>/dev/null && log "early modprobe $_m OK" || true
   fi
 done
-# Coldplug any remaining non-display modalias in initramfs
+# Coldplug remaining non-display, non-remoteproc modalias in initramfs
 if [ -d "/lib/modules/$KREL" ]; then
   for _ma in $(find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u); do
-    case "$_ma" in *msm*|*mdss*|*adreno*|*dispcc*|*gpucc*|*atna33xc20*) continue;; esac
+    case "$_ma" in *msm*|*mdss*|*adreno*|*dispcc*|*gpucc*|*atna33xc20*|*pas*|*remoteproc*) continue;; esac
     modprobe "$_ma" 2>/dev/null || true
   done
 fi
 mdev -s 2>/dev/null || true
+
+# Pre-root DSP startup (aligned with FixItFoundry dsp-policy.sh: pre-root-v1):
+# Register speaker codec + PD mapper BEFORE starting ADSP/CDSP/SoCCP, and wait
+# until all three remoteprocs are ready BEFORE mounting root or loading msm/ath12k.
+if [ -d "/lib/modules/$KREL" ] && [ "$(arg_val gbos.dsp || true)" != "off" ] \
+   && [ -f /lib/firmware/qcom/glymur/ASUSTeK/UX3607OA/qcadsp8480.mbn ]; then
+  for _m in gpio_shared_proxy reset_gpio reset_qcom_pdc snd_soc_wsa884x \
+            qrtr qrtr_smd qcom_pd_mapper qcom_q6v5_pas; do
+    modprobe "$_m" 2>/dev/null && log "pre-root dsp modprobe $_m OK" || true
+  done
+  _rp_i=0
+  _rp_ok=0
+  while [ $_rp_i -lt 75 ]; do
+    _adsp=0; _cdsp=0; _soccp=0
+    for _r in /sys/class/remoteproc/remoteproc*; do
+      [ -r "$_r/name" ] && [ -r "$_r/state" ] || continue
+      _rn=$(cat "$_r/name" 2>/dev/null || true)
+      _rs=$(cat "$_r/state" 2>/dev/null || true)
+      case "$_rn:$_rs" in
+        adsp:running) _adsp=1 ;;
+        cdsp:running) _cdsp=1 ;;
+        soccp:attached|soccp:running) _soccp=1 ;;
+      esac
+    done
+    if [ "$_adsp$_cdsp$_soccp" = "111" ]; then
+      _rp_ok=1
+      break
+    fi
+    sleep 0.2
+    _rp_i=$((_rp_i + 1))
+  done
+  _rp_states=""
+  for _r in /sys/class/remoteproc/remoteproc*; do
+    [ -r "$_r/name" ] && [ -r "$_r/state" ] || continue
+    _rp_states="${_rp_states:+$_rp_states, }$(cat "$_r/name")=$(cat "$_r/state")"
+  done
+  if [ "$_rp_ok" = 1 ]; then
+    log "pre-root dsp ready after $((_rp_i * 200))ms: ${_rp_states}"
+  else
+    log "pre-root dsp timeout after 15s (states: ${_rp_states:-none}); continuing boot"
+  fi
+  sleep 0.3
+  mdev -s 2>/dev/null || true
+fi
 
 # Defaults (overridden by gbos.cfg and kernel cmdline)
 GPU_MODE=freedreno
