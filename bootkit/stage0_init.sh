@@ -72,15 +72,17 @@ FWP=/sys/module/firmware_class/parameters/path
 # Populate /dev nodes
 mdev -s 2>/dev/null || true
 
-# Load early A16 SPMI/PMIC/USB/PHY/HID modules BEFORE DSP startup and BEFORE scanning for root.
+# Load early A16 regulator/hwspinlock/DMA/SPMI/PMIC/USB/PHY/HID modules BEFORE DSP startup and root scan.
 # Deliberately defer msm/display and qcom_q6v5_pas until the ordered steps below.
 KREL=$(uname -r)
-for _m in spmi spmi_pmic_arb qcom_spmi_pmic pinctrl_spmi_gpio pinctrl_spmi_mpp \
+for _m in fixed gpio_regulator qcom_hwspinlock qcom_smem smp2p gpi bam_dma \
+          pwrseq_simple pwrseq_pcie_m2 qcom_aoss efi_pstore \
+          spmi spmi_pmic_arb qcom_spmi_pmic pinctrl_spmi_gpio pinctrl_spmi_mpp \
           clk_spmi_pmic_div qcom_spmi_regulator qcom_usb_vbus_regulator \
           qcom_glink_smem pmic_glink pmic_glink_altmode ucsi_glink typec_displayport \
           phy_qcom_eusb2_repeater phy_qcom_m31_eusb2 phy_snps_eusb2 phy_nxp_ptn3222 \
           phy_qcom_qmp_combo phy_qcom_qmp_usbc phy_qcom_qmp_usb phy_qcom_qmp_pcie onboard_usb_dev \
-          i2c_hid_of hid_asus asus_glymur_ec zram; do
+          i2c_hid_of hid_generic hid_asus gpio_keys leds_gpio asus_glymur_ec zram; do
   if [ -d "/lib/modules/$KREL" ]; then
     modprobe "$_m" 2>/dev/null && log "early modprobe $_m OK" || true
   fi
@@ -88,7 +90,7 @@ done
 # Coldplug remaining non-display, non-remoteproc modalias in initramfs
 if [ -d "/lib/modules/$KREL" ]; then
   for _ma in $(find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u); do
-    case "$_ma" in *msm*|*mdss*|*adreno*|*dispcc*|*gpucc*|*atna33xc20*|*pas*|*remoteproc*) continue;; esac
+    case "$_ma" in *msm*|*mdss*|*adreno*|*dispcc*|*gpucc*|*atna33xc20*|*pas*|*remoteproc*|*ath12k*) continue;; esac
     modprobe "$_ma" 2>/dev/null || true
   done
 fi

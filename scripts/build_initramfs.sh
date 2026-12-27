@@ -65,23 +65,32 @@ for line in dep_file.read_text().splitlines():
     deps[mod.strip()] = rest.split()
 
 want_substrs = [
+    # Core regulators / HWSpinlock / SMP2P / DMA / power sequencing (required by NVMe, I2C, SMEM, DSPs)
+    'fixed.ko', 'gpio-regulator', 'qcom_hwspinlock', 'smp2p.ko',
+    'gpi.ko', 'bam_dma', 'pwrseq-pcie-m2', 'pwrseq_simple',
+    'socinfo.ko', 'qcom_stats', 'qcomtee', 'efi-pstore',
     # SPMI / PMIC / regulators / pinctrl (required for Glymur USB-C eUSB2 repeaters & VBUS)
     'spmi.ko', 'spmi-pmic-arb', 'qcom-spmi-pmic', 'pinctrl-spmi-',
     'clk-spmi-pmic-div', 'qcom_spmi-regulator', 'qcom_usb_vbus-regulator',
     'nvmem_qcom-spmi-sdam', 'qcom_pmic_tcpm', 'leds-qcom-lpg',
+    'pm8941-pwrkey', 'qcom-pon', 'rtc-pm8xxx', 'rtc-qcom-glink',
     # USB-C / USB-A PHYs, repeaters, host controllers, storage
     'phy-qcom-eusb2-repeater', 'phy-snps-eusb2', 'phy-nxp-ptn3222', 'phy-qcom-m31-eusb2',
     'phy-qcom-qmp', 'phy-qcom-edp', 'onboard_usb_dev', 'typec_displayport',
     'dwc3', 'xhci', 'uas.ko', 'usb-storage.ko',
-    # GLINK / UCSI / remoteproc / FixItFoundry pre-root DSP policy (wsa884x + pd_mapper + q6v5_pas)
-    'qcom_glink', 'pmic_glink', 'ucsi_glink', 'qcom_q6v5',
+    # GLINK / UCSI / remoteproc / FixItFoundry pre-root DSP policy (wsa884x + pd_mapper + q6v5_pas + LPASS)
+    'qcom_glink', 'pmic_glink', 'ucsi_glink', 'qcom_battmgr', 'qcom_q6v5',
     'qcom_pd_mapper', 'qrtr.ko', 'qrtr-smd', 'snd-soc-wsa884x',
+    'soundwire-qcom', 'pinctrl-sm8650-lpass-lpi',
+    'snd-soc-lpass-wsa-macro', 'snd-soc-lpass-va-macro', 'snd-soc-lpass-macro-common',
+    'q6prm-clocks', 'q6apm-dai', 'q6apm-lpass-dais', 'snd-soc-x1e80100',
     'gpio-shared-proxy', 'reset-gpio', 'reset-qcom-pdc',
     # Display / GPU / Glymur clocks / Samsung OLED panel
     'dispcc-glymur', 'gpucc-glymur', 'panel-samsung-atna33xc20', 'panel-edp',
     'simpledrm', 'msm.ko', 'backlight.ko',
-    # Input / EC / zram
-    'i2c-hid', 'hid-asus', 'asus-glymur', 'ec_asus_glymur', 'zram.ko',
+    # Input / lid switch / HID / LEDs / EC / zram
+    'i2c-hid', 'hid-generic', 'hid-multitouch', 'hid-asus',
+    'gpio_keys', 'leds-gpio', 'asus-glymur', 'ec_asus_glymur', 'zram.ko',
 ]
 selected = set()
 def add(m):
