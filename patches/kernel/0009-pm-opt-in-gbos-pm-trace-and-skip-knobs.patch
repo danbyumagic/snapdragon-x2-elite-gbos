@@ -1,0 +1,119 @@
+diff --git a/drivers/base/power/main.c b/drivers/base/power/main.c
+index 04e01317c..eefca4b8c 100644
+--- a/drivers/base/power/main.c
++++ b/drivers/base/power/main.c
+@@ -35,6 +35,8 @@
+ #include <linux/cpufreq.h>
+ #include <linux/devfreq.h>
+ #include <linux/thermal.h>
++#include <linux/delay.h>
++#include <linux/moduleparam.h>
+ #include <linux/timer.h>
+ #include <linux/nmi.h>
+ 
+@@ -44,6 +46,54 @@
+ #undef MODULE_PARAM_PREFIX
+ #define MODULE_PARAM_PREFIX "pm."
+ 
++static int gbos_pm_trace;
++core_param(gbos_pm_trace, gbos_pm_trace, int, 0644);
++static char *gbos_pm_skip_dev;
++core_param(gbos_pm_skip_dev, gbos_pm_skip_dev, charp, 0644);
++
++static bool gbos_match_prefix_list(const char *name, const char *list)
++{
++	const char *p = list;
++
++	if (!name || !list || !*list)
++		return false;
++
++	while (*p) {
++		const char *comma = strchr(p, ',');
++		size_t len = comma ? (size_t)(comma - p) : strlen(p);
++
++		if (len > 0 && !strncmp(name, p, len))
++			return true;
++		if (!comma)
++			break;
++		p = comma + 1;
++	}
++	return false;
++}
++
++static bool gbos_should_skip_dev(struct device *dev)
++{
++	const char *name = dev_name(dev);
++
++	if (gbos_pm_skip_dev && gbos_match_prefix_list(name, gbos_pm_skip_dev))
++		return true;
++
++	/* When gbos_pm_trace != 0, keep the eDP framebuffer console lit across suspend */
++	if (gbos_pm_trace && name &&
++	    (!strncmp(name, "ae00000.", 8) ||
++	     !strncmp(name, "ae01000.", 8) ||
++	     !strncmp(name, "af00000.", 8) ||
++	     !strncmp(name, "af6c000.", 8) ||
++	     !strncmp(name, "faac00.", 7) ||
++	     !strncmp(name, "card0", 5) ||
++	     !strncmp(name, "fb0", 3) ||
++	     strstr(name, "panel") ||
++	     strstr(name, "backlight")))
++		return true;
++
++	return false;
++}
++
+ typedef int (*pm_callback_t)(struct device *);
+ 
+ /*
+@@ -1529,7 +1579,7 @@ static void device_suspend_noirq(struct device *dev, pm_message_t state, bool as
+ 	if (READ_ONCE(async_error))
+ 		goto Complete;
+ 
+-	if (dev->power.syscore || dev->power.direct_complete)
++	if (dev->power.syscore || dev->power.direct_complete || gbos_should_skip_dev(dev))
+ 		goto Complete;
+ 
+ 	if (dev->pm_domain) {
+@@ -1557,6 +1607,11 @@ static void device_suspend_noirq(struct device *dev, pm_message_t state, bool as
+ 	}
+ 
+ Run:
++	if (gbos_pm_trace && callback) {
++		pr_emerg("GBOS-PM %s: %s (%s)\n", info ?: "noirq",
++			 dev_name(dev), dev_driver_string(dev));
++		mdelay(30);
++	}
+ 	error = dpm_run_callback(callback, dev, state, info);
+ 	if (error) {
+ 		WRITE_ONCE(async_error, error);
+@@ -1739,7 +1794,7 @@ static void device_suspend_late(struct device *dev, pm_message_t state, bool asy
+ 		goto Complete;
+ 	}
+ 
+-	if (dev->power.direct_complete)
++	if (dev->power.direct_complete || gbos_should_skip_dev(dev))
+ 		goto Complete;
+ 
+ 	/*
+@@ -1777,6 +1832,11 @@ static void device_suspend_late(struct device *dev, pm_message_t state, bool asy
+ 	}
+ 
+ Run:
++	if (gbos_pm_trace && callback) {
++		pr_emerg("GBOS-PM %s: %s (%s)\n", info ?: "late",
++			 dev_name(dev), dev_driver_string(dev));
++		mdelay(30);
++	}
+ 	error = dpm_run_callback(callback, dev, state, info);
+ 	if (error) {
+ 		WRITE_ONCE(async_error, error);
+@@ -1995,7 +2055,7 @@ static void device_suspend(struct device *dev, pm_message_t state, bool async)
+ 		goto Complete;
+ 	}
+ 
+-	if (dev->power.syscore)
++	if (dev->power.syscore || gbos_should_skip_dev(dev))
+ 		goto Complete;
+ 
+ 	/* Avoid direct_complete to let wakeup_path propagate. */

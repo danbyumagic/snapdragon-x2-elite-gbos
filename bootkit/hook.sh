@@ -702,3 +702,27 @@ if [ "${DEBUG_LOGS:-1}" = "1" ] && [ -n "${L:-}" ] && [ -d "$L" ]; then
   } > "$L/hwdetect.txt" 2>&1
   log "hook: wrote $L/hwdetect.txt"
 fi
+
+# Optional runtime suspend diagnostic hooks (set in /gbos/gbos.cfg; off by default)
+if [ -n "${GBOS_PM_SKIP_DEV:-}" ] && [ -w /sys/module/kernel/parameters/gbos_pm_skip_dev ]; then
+  echo "$GBOS_PM_SKIP_DEV" > /sys/module/kernel/parameters/gbos_pm_skip_dev 2>/dev/null || true
+  log "hook: set gbos_pm_skip_dev=$GBOS_PM_SKIP_DEV"
+fi
+if [ "${STAGE0_PM_TRACE:-0}" = "1" ]; then
+  log "hook: STAGE0_PM_TRACE=1 -> running live-screen s2idle trace (pm_test=${STAGE0_PM_TEST:-platform})"
+  for _wp in /sys/bus/pci/devices/????:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
+    [ -w "$_wp/power/wakeup" ] && echo disabled > "$_wp/power/wakeup" 2>/dev/null || true
+  done
+  echo s2idle > /sys/power/mem_sleep 2>/dev/null || true
+  echo 0 > /sys/power/pm_async 2>/dev/null || true
+  echo N > /sys/module/printk/parameters/console_suspend 2>/dev/null || true
+  echo 8 > /proc/sys/kernel/printk 2>/dev/null || true
+  echo 1 > /sys/module/kernel/parameters/gbos_pm_trace 2>/dev/null || true
+  echo "${STAGE0_PM_TEST:-platform}" > /sys/power/pm_test 2>/dev/null || true
+  sync
+  sleep 2
+  echo mem > /sys/power/state 2>&1 || true
+  echo 0 > /sys/module/kernel/parameters/gbos_pm_trace 2>/dev/null || true
+  echo none > /sys/power/pm_test 2>/dev/null || true
+  log "hook: STAGE0_PM_TRACE survived! Continuing normal boot..."
+fi
