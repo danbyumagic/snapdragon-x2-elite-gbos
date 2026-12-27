@@ -306,10 +306,10 @@ fi
 for _gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
   [ -w "$_gov" ] && echo schedutil > "$_gov" 2>/dev/null || true
 done
-# Do NOT set power/control=auto on Glymur PCIe root ports (0004:00:00.0 / 0005:00:00.0) or QCC2072;
-# FixItFoundry's 90-asus-zenbook-a16-power.rules only disables wakeup on PCIe4 Wi-Fi so dw_pcie_suspend_noirq()
-# power-cycles WL_EN cleanly across s2idle CX collapse.
-for _wp in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
+# Disable wakeup on all PCIe root ports (0004:00:00.0 Wi-Fi, 0005:00:00.0 NVMe) and QCC2072
+# (matching Ubuntu zenbook-a16-wifi & FixItFoundry 90-asus-zenbook-a16-power.rules so GPIO 148
+# does not bounce s2idle awake when QCC2072 is unbound across suspend).
+for _wp in /sys/bus/pci/devices/????:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
   [ -w "$_wp/power/wakeup" ] && echo disabled > "$_wp/power/wakeup" 2>/dev/null || true
 done
 # Runtime PM auto on Qualcomm USB controllers / USB-A PHYs (matches FixItFoundry 90-asus-zenbook-a16-power.rules;
