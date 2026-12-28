@@ -80,8 +80,13 @@ if [ "$_have_mods" = 1 ]; then
     case "$_ma" in *sdw:*0217*0110*) continue ;; esac
     modprobe -q "$_ma" 2>/dev/null || true
   done
-  # Preload netfilter/iptables + conntrack helper modules required by Android netd & AVF VM tethering (Android disables kmod autoload)
-  for _m in nfnetlink_log nfnetlink_queue nf_conntrack_ftp nf_conntrack_pptp \
+  # Preload Wi-Fi WPA2/WPA3/PMF/GCMP crypto, AF_ALG, Bluetooth profile, external FS, and netd netfilter modules
+  # (FixItFoundry config builds ccm/cmac/aes-ce-ccm/ghash-ce/ip6table_nat as =m; Android cannot autoload kmods after switch_root)
+  for _m in gf128mul aes_ce_blk aes_ce_ccm aes_neon_blk aes_neon_bs ghash_ce ccm cmac libarc4 \
+            crc32_cryptoapi essiv af_alg algif_hash algif_skcipher algif_aead algif_rng \
+            rfcomm bnep hidp exfat ntfs3 nls_utf8 nls_ascii \
+            ip6table_nat ip6table_security ipt_ECN xt_CONNSECMARK \
+            nfnetlink_log nfnetlink_queue nf_conntrack_ftp nf_conntrack_pptp \
             nf_nat_ftp nf_nat_pptp nf_conntrack_tftp nf_conntrack_sip \
             nf_conntrack_h323 nf_conntrack_irc nf_conntrack_netbios_ns nf_conntrack_amanda \
             xt_TCPMSS xt_NFLOG xt_NFQUEUE xt_u32 \
@@ -92,7 +97,7 @@ if [ "$_have_mods" = 1 ]; then
             xt_ecn xt_CHECKSUM; do
     modprobe -q "$_m" 2>/dev/null || true
   done
-  log "hook: preloaded netd netfilter + conntrack helper modules (nf_conntrack_ftp/pptp/xt_*)"
+  log "hook: preloaded Wi-Fi WPA2/WPA3 crypto (ccm/cmac/aes_ce_ccm/ghash_ce) + netd netfilter modules"
   if [ "${AUDIO_ENABLE:-1}" = 1 ]; then
     # Load shared-GPIO proxy, LPASS pinctrl/clocks, SoundWire, macros, WSA amps, SDCA function, and QDSP6 first.
     # Deliberately hold back snd_soc_wcd9378 until 7630000.soundwire finishes qcom_swrm_init() to avoid a 5s probe deadlock.
