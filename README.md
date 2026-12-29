@@ -38,8 +38,9 @@ Supports both **external USB-C SSD** booting and a **single-partition internal N
 │   ├── gbos.cfg              # Runtime overrides (GPU_MODE, VULKAN_DESKTOP, ALLOW_S2IDLE, PM_TEST, DENSITY, DEBUG_LOGS)
 │   └── entries/              # systemd-boot entries for external USB-C SSD boot
 ├── configs/
-│   ├── a16-lean.config       # Lean Qualcomm/Glymur kernel config fragment
-│   ├── android-a16.config    # Android binder, ashmem shim, PSI, wakelocks, etc.
+│   ├── gbos-on-fixitfoundry.config  # Canonical Android 17 / GBOS overlay applied directly onto FixItFoundry's 7.3.10 kernel/stable/config
+│   ├── a16-lean.config       # Legacy lean Qualcomm/Glymur config fragment
+│   ├── android-a16.config    # Legacy Android binder/ashmem/PSI/wakelocks fragment
 │   ├── bpf-btf-fix.config    # eBPF/BTF options required by Android netd/bpfloader
 │   ├── cgroup-net-fix.config # cgroup v2 & networking options for Android
 │   ├── kvm-avf.config        # KVM / vhost-vsock / vhost-net for Android Virtualization Framework (Linux Terminal)
@@ -70,9 +71,9 @@ Supports both **external USB-C SSD** booting and a **single-partition internal N
 
 ## How It Works
 
-1. **Kernel (`Linux 7.3.10`):** Built on top of `FixItFoundry/zenbook-a16-linux`'s `patches/stable/` series plus the 7 Android/A16 patches in [`patches/kernel/`](patches/kernel/). Uses `CONFIG_ARM64_VA_BITS_52=y` / `CONFIG_ARM64_PA_BITS_52=y` (required by Adreno GPU IOMMU physical addresses) and `CONFIG_USB_DWC3_HOST=y`.
-2. **Stage-0 Initramfs ([`bootkit/stage0_init.sh`](bootkit/stage0_init.sh)):** Boots before Android `init`, loads storage/PCIE/SPMI/Q6V5 drivers, attaches `super` (via `dmctl` linear mappings), `/metadata`, and `/data` (either from GPT partitions on an external SSD or from loop-mounted `.img` files in `/gbos/` on the internal NVMe), isolates the host partition via a `1 MiB` tmpfs bind-mount at `/postinstall/gbos`, sets a `6.18.10-android17-a16gbos1+` `utsrelease` compatibility string, and `switch_root`s into Android `init`.
-3. **Hardware Hook ([`bootkit/hook.sh`](bootkit/hook.sh)):** Mounts `modules.erofs` at `/lib/modules`, performs a **2-pass modalias coldplug** (binding parent + child MFD/I2C/GLINK `sync_state()` consumers so `unsynced_count=0` for `s2idle`), configures 4-speaker stereo AudioReach routing, applies FixItFoundry's `s2idle` wakeup/runtime-PM rules, preloads netfilter/conntrack helpers for AVF Linux Terminal, launches `bt_hci_bridge` + Cuttlefish Bluetooth HAL, masks unused ChromeOS/QTI crash-looping `.rc` services, and guards `fstab.android-desktop` so Windows and host partitions are never touched by `vold`.
+1. **Kernel (`Linux 7.3.10`):** Built on top of `FixItFoundry/zenbook-a16-linux`'s `patches/stable/` series plus the 7 Android/A16 patches in [`patches/kernel/`](patches/kernel/). The kernel `.config` is rebased directly onto FixItFoundry's verified `7.3.10` `kernel/stable/config` (preserving 48-bit VA/PA, `LPA2=n`, `PREEMPT_LAZY`, `NO_HZ_FULL`, `HZ=1000`, `IOMMU_DEFAULT_DMA_LAZY`, `DRM_SIMPLEDRM=y`, and `MODVERSIONS=y`) with [`configs/gbos-on-fixitfoundry.config`](configs/gbos-on-fixitfoundry.config) adding Android 17 requirements (`BINDER`, `MEMFD_ASHMEM_SHIM`, `IKCONFIG_PROC`, `EROFS_FS`, `SELINUX`, `KVM`/AVF, netd/XFRM, and `# CONFIG_HID_BATTERY_STRENGTH is not set` so the ELAN I2C touchscreen doesn't expose a 0% battery).
+2. **Stage-0 Initramfs ([`bootkit/stage0_init.sh`](bootkit/stage0_init.sh)):** Boots before Android `init`, loads early regulators (`fixed`), `qcom_hwspinlock`, `smp2p`, DMA, SPMI/PMIC, and PCIe/USB PHYs, runs FixItFoundry's pre-root DSP bring-up (`snd_soc_wsa884x` + `qcom_pd_mapper` + `qcom_q6v5_pas`, waiting for `soccp=attached, adsp=running, cdsp=running` before root mount), attaches `super` (via `dmctl` linear mappings), `/metadata`, and `/data` (either from GPT partitions on an external SSD or from loop-mounted `.img` files in `/gbos/` on the internal NVMe), isolates the host partition via a `1 MiB` tmpfs bind-mount at `/postinstall/gbos`, sets a `6.18.10-android17-a16gbos1+` `utsrelease` compatibility string, and `switch_root`s into Android `init`.
+3. **Hardware Hook ([`bootkit/hook.sh`](bootkit/hook.sh)):** Mounts `modules.erofs` at `/lib/modules`, performs a **2-pass modalias coldplug** (binding parent + child MFD/I2C/GLINK `sync_state()` consumers so `unsynced_count=0` for `s2idle`), preloads WPA2/WPA3/PMF crypto (`ccm`, `cmac`, `aes_ce_ccm`, `ghash_ce`) + netfilter/conntrack helpers for Android `netd` & AVF, configures 4-speaker stereo AudioReach routing, applies FixItFoundry's `s2idle` wakeup/runtime-PM/SCMI-devfreq rules, launches `bt_hci_bridge` + Cuttlefish Bluetooth HAL, masks unused ChromeOS/QTI crash-looping `.rc` services and absent Sensors VINTF manifest, and guards `fstab.android-desktop` so Windows and host partitions are never touched by `vold`.
 
 ---
 

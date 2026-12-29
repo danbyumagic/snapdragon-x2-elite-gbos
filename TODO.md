@@ -7,7 +7,7 @@ Tracked polish items and open engineering tasks for **Googlebook OS on Snapdrago
   - Verify overnight battery drain and inspect `/sys/kernel/debug/qcom_stats` (`APSS`, `CXSD`, `AOSD`, `DDR` collapse counters) after a closed-lid sleep cycle.
   - Check whether `bt_hci_bridge` holding `hci0` (`HCI_CHANNEL_USER` on UART14 `a98000.serial`) prevents `bi_tcxo` release / `CXSD` collapse even when Android toggles Bluetooth off, and port FixItFoundry's `rfkill` soft-block/unblock across suspend if needed.
   - Inspect `asus_glymur_ec` `MODERN_STANDBY_ENTER` (`0x23 -> 0x07`) behavior vs. Ubuntu's EC LED turn-off sequence.
-- [ ] **Save `configs/s2idle-fix.config` fragment:** Persist the `#10` kernel config updates (`CONFIG_USB_DWC3_HOST=y`, `CONFIG_PCI_PWRCTRL_PWRSEQ=y`, `CONFIG_CPU_IDLE_GOV_TEO=y`, `CONFIG_PM_DEBUG=y`, `CONFIG_PM_SLEEP_DEBUG=y`, while keeping `CONFIG_ARM64_VA_BITS_52=y` / `PA_BITS_52=y` required by Adreno IOMMU) into `configs/` so clean rebuilds reproduce `#10` automatically.
+- [x] **Rebase & persist kernel config onto FixItFoundry `7.3.10`:** Saved as [`configs/gbos-on-fixitfoundry.config`](configs/gbos-on-fixitfoundry.config) (48-bit VA/PA, `LPA2=n`, `PREEMPT_LAZY`, `NO_HZ_FULL`, `IOMMU_DEFAULT_DMA_LAZY`, `MODVERSIONS=y`, `IKCONFIG_PROC=y`, `HID_BATTERY_STRENGTH=n`), fixing lid-close `s2idle` cleanly alongside pre-root DSP startup and preloaded WPA2/WPA3 crypto modules.
 
 ## Hardware & Drivers
 - [ ] **Webcam (`OV02C10` / `qcom-camss`):** Deferred — requires wiring the V4L2/libcamera pipeline into Android's Camera2/External Camera HAL.
