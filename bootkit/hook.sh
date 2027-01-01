@@ -311,6 +311,43 @@ fi
 for _gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
   [ -w "$_gov" ] && echo schedutil > "$_gov" 2>/dev/null || true
 done
+# Apply SCMI CPU cluster frequency caps from FixItFoundry's measured Energy Model
+# (CPU_PROFILE=balanced|powersave|performance in /gbos/gbos.cfg; default: balanced)
+_cpu_prof="${CPU_PROFILE:-balanced}"
+_set_cpu_boost() {
+  _want="$1"
+  [ -w /sys/devices/system/cpu/cpufreq/boost ] && echo "$_want" > /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true
+  for _pol in policy0 policy6 policy12; do
+    _bp="/sys/devices/system/cpu/cpufreq/$_pol/boost"
+    [ -w "$_bp" ] || continue
+    if [ "$_want" = "1" ] && [ -r "/sys/devices/system/cpu/cpufreq/$_pol/scaling_boost_frequencies" ]; then
+      [ -n "$(tr -d '[:space:]' < "/sys/devices/system/cpu/cpufreq/$_pol/scaling_boost_frequencies" 2>/dev/null)" ] || continue
+    fi
+    echo "$_want" > "$_bp" 2>/dev/null || true
+  done
+}
+_set_cpu_max() {
+  _p="/sys/devices/system/cpu/cpufreq/$1"
+  [ -w "$_p/scaling_max_freq" ] && [ -r "$_p/cpuinfo_max_freq" ] || return 0
+  _ceil=$(cat "$_p/cpuinfo_max_freq" 2>/dev/null || echo 0)
+  _want="$2"
+  [ "$_ceil" -gt 0 ] 2>/dev/null && [ "$_want" -gt "$_ceil" ] 2>/dev/null && _want="$_ceil"
+  echo "$_want" > "$_p/scaling_max_freq" 2>/dev/null || true
+}
+case "$_cpu_prof" in
+  performance)
+    _set_cpu_boost 1
+    _set_cpu_max policy0 3609600; _set_cpu_max policy6 4723200; _set_cpu_max policy12 4723200
+    ;;
+  powersave)
+    _set_cpu_boost 0
+    _set_cpu_max policy0 2073600; _set_cpu_max policy6 2400000; _set_cpu_max policy12 2400000
+    ;;
+  balanced|*)
+    _set_cpu_boost 0
+    _set_cpu_max policy0 2918400; _set_cpu_max policy6 3628800; _set_cpu_max policy12 3628800
+    ;;
+esac
 # Stop the 500 Hz x 3 SCMI mailbox polling storm on CPUCP DDR/LLCC devfreq devices
 # (matches FixItFoundry 90-asus-zenbook-a16-power.rules; hardware DVFS runs autonomously on CPUCP).
 for _df in /sys/class/devfreq/ddr /sys/class/devfreq/ddr-qos /sys/class/devfreq/llcc; do
@@ -320,6 +357,10 @@ done
 # (matches FixItFoundry 90-asus-zenbook-a16-power.rules so dw_pcie_suspend_noirq power-cycles WL_EN).
 for _wp in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0004:01:00.0; do
   [ -w "$_wp/power/wakeup" ] && echo disabled > "$_wp/power/wakeup" 2>/dev/null || true
+done
+# Enable runtime PM auto on PCIe root ports (matches Ubuntu's ctrl=auto while keeping endpoints on)
+for _rp in /sys/bus/pci/devices/0004:00:00.0 /sys/bus/pci/devices/0005:00:00.0; do
+  [ -w "$_rp/power/control" ] && echo auto > "$_rp/power/control" 2>/dev/null || true
 done
 # Runtime PM auto on Qualcomm USB controllers / USB-A PHYs (matches FixItFoundry 90-asus-zenbook-a16-power.rules;
 # do NOT force wakeup=disabled at boot so dwc3_suspend_common() does not call dwc3_core_exit() while awake)
@@ -332,12 +373,20 @@ for _drv in xhci-hcd qcom-qmp-usb-phy; do
     [ -w "$_d/power/control" ] && echo auto > "$_d/power/control" 2>/dev/null || true
   done
 done
-# Autosuspend internal Realtek USB3 SD card reader (0bda:0329) & slow empty-slot polling to 15s
+# Autosuspend internal Realtek USB3 SD card reader (0bda:0329) + its SCSI child & slow empty-slot polling to 15s
 for _u in /sys/bus/usb/devices/*; do
   [ -f "$_u/idVendor" ] && [ -f "$_u/idProduct" ] || continue
   if [ "$(cat "$_u/idVendor" 2>/dev/null)" = "0bda" ] && [ "$(cat "$_u/idProduct" 2>/dev/null)" = "0329" ]; then
     [ -w "$_u/power/control" ] && echo auto > "$_u/power/control" 2>/dev/null || true
     [ -w "$_u/power/autosuspend_delay_ms" ] && echo 200 > "$_u/power/autosuspend_delay_ms" 2>/dev/null || true
+    for _sd in $(find "$_u" -path '*/target*/*/power/control' 2>/dev/null); do
+      _sdir=${_sd%/power/control}
+      [ -w "$_sdir/power/control" ] && echo auto > "$_sdir/power/control" 2>/dev/null || true
+      [ -w "$_sdir/power/autosuspend_delay_ms" ] && echo 200 > "$_sdir/power/autosuspend_delay_ms" 2>/dev/null || true
+    done
+    for _ep in $(find "$_u" -path '*/block/*/events_poll_msecs' 2>/dev/null); do
+      [ -w "$_ep" ] && echo 15000 > "$_ep" 2>/dev/null || true
+    done
   fi
 done
 
@@ -357,6 +406,17 @@ done
 # Apply Zenbook A16 AudioReach MultiMedia1 -> WSA/WSA2 + 4x WSA8845 speakers + VA DMIC route
 if [ -n "$C" ] && [ -x /system/bin/tinymix ]; then
   chmod 0666 /dev/snd/* 2>/dev/null || true
+  # AudioReach exposes capture on MultiMedia2 (pcmC0D1c) while Android Cuttlefish primary audio HAL
+  # opens card 0 device 0 (/dev/snd/pcmC0D0c) for Built-In Mic capture. Mirror D1c onto D0c.
+  if [ ! -e "/dev/snd/pcmC${C}D0c" ] && [ -r "/sys/class/sound/pcmC${C}D1c/dev" ]; then
+    _cdev=$(cat "/sys/class/sound/pcmC${C}D1c/dev" 2>/dev/null || true)
+    if [ -n "$_cdev" ]; then
+      mknod -m 0666 "/dev/snd/pcmC${C}D0c" c "${_cdev%:*}" "${_cdev#*:}" 2>/dev/null \
+        || ln -sf "pcmC${C}D1c" "/dev/snd/pcmC${C}D0c" 2>/dev/null || true
+      chown system:audio "/dev/snd/pcmC${C}D0c" 2>/dev/null || true
+      chmod 0666 "/dev/snd/pcmC${C}D0c" 2>/dev/null || true
+    fi
+  fi
   tm() { /system/bin/tinymix -D "$C" "$1" "$2" >/dev/null 2>&1 || true; }
   tm 'WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 1
   tm 'MultiMedia2 Mixer VA_CODEC_DMA_TX_0' 1
@@ -379,6 +439,7 @@ if [ -n "$C" ] && [ -x /system/bin/tinymix ]; then
     tm "$S WSA MODE" 0
     tm "$S PA Volume" 6
   done
+  tm 'VA Capture Switch' 1
   tm 'VA DEC0 MUX' VA_DMIC
   tm 'VA DMIC MUX0' DMIC0
   tm 'VA_AIF1_CAP Mixer DEC0' 1
@@ -389,8 +450,8 @@ if [ -n "$C" ] && [ -x /system/bin/tinymix ]; then
   tm 'VA_DEC1 Volume' 100
 fi
 
-# Save one-shot post-boot hardware + dmesg snapshot (no global sync to avoid USB I/O stalls)
-if [ -n "$AL" ] && [ -d "$AL" ]; then
+# Save one-shot post-boot hardware + dmesg snapshot ONLY when LOGCAT_ENABLE=1 (avoids SSD writes during normal use)
+if [ "${LOGCAT_ENABLE:-0}" = "1" ] && [ -n "$AL" ] && [ -d "$AL" ]; then
   {
     echo "=== DF /data ==="; df -h /data 2>&1
     echo "=== SOUND CARDS ==="; cat /proc/asound/cards 2>&1; cat /proc/asound/pcm 2>&1; ls -la /dev/snd/ 2>&1
@@ -462,22 +523,28 @@ HWEOF
       cat > /dev/.gbos_bt_bridge.sh <<'BREOF'
 #!/system/bin/sh
 AL="$1"
-exec /dev/.gbos_bt_bridge 0 /dev/gbos_bt > "$AL/bt-bridge.log" 2>&1
+[ -f /postinstall/gbos/gbos.cfg ] && . /postinstall/gbos/gbos.cfg 2>/dev/null || true
+_OUT=/dev/null
+[ "${LOGCAT_ENABLE:-0}" = "1" ] && [ -n "$AL" ] && [ -d "$AL" ] && _OUT="$AL/bt-bridge.log"
+exec /dev/.gbos_bt_bridge 0 /dev/gbos_bt > "$_OUT" 2>&1
 BREOF
       chmod 0755 /dev/.gbos_bt_bridge.sh
       cat > /dev/.gbos_bt_start.sh <<'BTEOF'
 #!/system/bin/sh
 AL="$1"
+[ -f /postinstall/gbos/gbos.cfg ] && . /postinstall/gbos/gbos.cfg 2>/dev/null || true
+_OUT=/dev/null
+[ "${LOGCAT_ENABLE:-0}" = "1" ] && [ -n "$AL" ] && [ -d "$AL" ] && _OUT="$AL/bt-hal.log"
 i=0
 while [ $i -lt 40 ] && [ ! -e /dev/gbos_bt ]; do
   sleep 0.5
   i=$((i + 1))
 done
 if [ ! -e /dev/gbos_bt ]; then
-  echo "gbos_bt_start: /dev/gbos_bt never appeared" > "$AL/bt-hal.log" 2>&1
+  echo "gbos_bt_start: /dev/gbos_bt never appeared" > "$_OUT" 2>&1
   exit 1
 fi
-exec /dev/.gbos_bt_hal --serial /dev/gbos_bt > "$AL/bt-hal.log" 2>&1
+exec /dev/.gbos_bt_hal --serial /dev/gbos_bt > "$_OUT" 2>&1
 BTEOF
       chmod 0755 /dev/.gbos_bt_start.sh
       _have_bt_hal=1
@@ -622,7 +689,6 @@ on post-fs
     chmod 0666 /dev/vhost-vsock
     chown system system /sys/class/leds/asus::kbd_backlight/brightness
     chmod 0666 /sys/class/leds/asus::kbd_backlight/brightness
-    start gbos_logcat
 
 on boot
     chmod 0666 /dev/wlan
@@ -630,13 +696,22 @@ on boot
     chmod 0666 /dev/vhost-vsock
     chown system system /sys/class/leds/asus::kbd_backlight/brightness
     chmod 0666 /sys/class/leds/asus::kbd_backlight/brightness
-    start gbos_logcat
     start gbos_hw_init
+EOF
+  if [ "${LOGCAT_ENABLE:-0}" = "1" ]; then
+    cat >> /tmp/gbos_logger.rc <<EOF
+
+on post-fs
+    start gbos_logcat
+
+on boot
+    start gbos_logcat
 
 on property:sys.boot_completed=1
     exec - root root -- /system/bin/sh -c "/system/bin/getprop > $_AL/android-props.txt 2>&1; /system/bin/dmesg > $_AL/android-dmesg.txt 2>&1"
     start gbos_display_probe
 EOF
+  fi
   if [ "$_have_bt_hal" = 1 ]; then
     cat >> /tmp/gbos_logger.rc <<EOF
 
@@ -660,8 +735,8 @@ on boot
 EOF
   fi
   mount --bind /tmp/gbos_logger.rc "$_logrc_slot" 2>/dev/null \
-    && log "hook: installed lightweight Android logger + hw_init -> $_AL" \
-    || log "hook: Android logger install FAILED"
+    && log "hook: installed Android hw_init (logcat=${LOGCAT_ENABLE:-0}, cpu_profile=${CPU_PROFILE:-balanced})" \
+    || log "hook: Android hw_init rc install FAILED"
 fi
 
 # Hide incompatible stock 6.18 .ko modules from ueventd / init-insmod-sh (our 7.3.10 modules live in gbos/modules.erofs)
@@ -700,8 +775,8 @@ for _fs in /new/vendor/etc/fstab.*; do
   fi
 done
 
-# Save hardware inventory for troubleshooting
-if [ "${DEBUG_LOGS:-1}" = "1" ] && [ -n "${L:-}" ] && [ -d "$L" ]; then
+# Save hardware inventory for troubleshooting (opt-in via LOGCAT_ENABLE=1)
+if [ "${LOGCAT_ENABLE:-0}" = "1" ] && [ -n "${L:-}" ] && [ -d "$L" ]; then
   {
     echo "=== UNAME ==="; uname -a
     echo "=== CMDLINE ==="; cat /proc/cmdline
